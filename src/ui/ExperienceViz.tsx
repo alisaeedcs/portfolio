@@ -90,7 +90,7 @@ export default function ExperienceViz() {
         aria-hidden
         className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}
       >
-        <Canvas dpr={[1, 1.75]} gl={{ alpha: true, antialias: true }} camera={{ fov: 42, near: 0.1, far: 60, position: [4.2, 2.2, 5.2] }}>
+        <Canvas style={{ pointerEvents: visible ? 'auto' : 'none' }} dpr={[1, 1.75]} gl={{ alpha: true, antialias: true }} camera={{ fov: 42, near: 0.1, far: 60, position: [4.2, 2.2, 5.2] }}>
           {shown?.viz && views[shown.viz].scene}
           {shown?.viz && <Rig viz={shown.viz} />}
         </Canvas>
