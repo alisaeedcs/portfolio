@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
-import PointCloud from './PointCloud'
+import PointCloud, { VIEW_REF } from './PointCloud'
 import { box, density, newCloud, push, rand, reduced, type Cloud, type RGB } from './common'
 
 // A synchrotron light source in the style of Berkeley Lab's Advanced Light Source: a domed hall, a big storage ring,
@@ -21,7 +21,7 @@ const PALE: RGB = [0.42, 0.5, 0.7]
 const GLOW: RGB = [0.45, 0.68, 1.0]
 
 const beamVert = `
-uniform float uTime; uniform float uR; uniform float uDir; uniform float uSize; uniform float uPR;
+uniform float uTime; uniform float uR; uniform float uDir; uniform float uSize; uniform float uPR; uniform float uView;
 attribute float aAngle; attribute vec3 aColor;
 varying vec3 vColor;
 void main() {
@@ -29,7 +29,7 @@ void main() {
   vec3 p = vec3(cos(a) * uR, 0.0, sin(a) * uR) + position;
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   vColor = aColor;
-  gl_PointSize = uSize * uPR / -mv.z;
+  gl_PointSize = max(uSize * uPR * uView / -mv.z, 1.4 * uPR);
   gl_Position = projectionMatrix * mv;
 }`
 
@@ -66,6 +66,7 @@ function Beam({ dir, rgb, radius, speed = 0.9, bunches = 3, size = 170 }: { dir:
         uDir: { value: dir },
         uSize: { value: size },
         uPR: { value: Math.min(window.devicePixelRatio, 2) },
+        uView: { value: 1 },
       },
       vertexShader: beamVert,
       fragmentShader: beamFrag,
@@ -75,7 +76,8 @@ function Beam({ dir, rgb, radius, speed = 0.9, bunches = 3, size = 170 }: { dir:
     return { geo: g, mat: m }
   }, [dir, rgb, radius, bunches, size])
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock, size }) => {
+    mat.uniforms.uView.value = Math.min(1.1, Math.min(size.width, size.height) / VIEW_REF)
     mat.uniforms.uTime.value = reduced ? 0.6 : clock.elapsedTime * speed
   })
   useEffect(
@@ -89,7 +91,7 @@ function Beam({ dir, rgb, radius, speed = 0.9, bunches = 3, size = 170 }: { dir:
 }
 
 const pulseVert = `
-uniform float uTime; uniform float uSpeed; uniform float uSize; uniform float uPR;
+uniform float uTime; uniform float uSpeed; uniform float uSize; uniform float uPR; uniform float uView;
 attribute vec3 aEnd; attribute float aPhase; attribute vec3 aColor;
 varying vec3 vColor; varying float vA;
 void main() {
@@ -98,7 +100,7 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   vColor = aColor;
   vA = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.82, 1.0, t));
-  gl_PointSize = uSize * uPR * (0.7 + 0.5 * t) / -mv.z;
+  gl_PointSize = max(uSize * uPR * uView * (0.7 + 0.5 * t) / -mv.z, 1.4 * uPR);
   gl_Position = projectionMatrix * mv;
 }`
 
@@ -137,7 +139,7 @@ function Pulses({ runs, per = 4, speed = 0.3, size = 120 }: { runs: Run[]; per?:
     g.setAttribute('aPhase', new THREE.Float32BufferAttribute(phase, 1))
     g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3))
     const m = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uSpeed: { value: speed }, uSize: { value: size }, uPR: { value: Math.min(window.devicePixelRatio, 2) } },
+      uniforms: { uTime: { value: 0 }, uSpeed: { value: speed }, uSize: { value: size }, uPR: { value: Math.min(window.devicePixelRatio, 2) }, uView: { value: 1 } },
       vertexShader: pulseVert,
       fragmentShader: pulseFrag,
       transparent: true,
@@ -146,7 +148,8 @@ function Pulses({ runs, per = 4, speed = 0.3, size = 120 }: { runs: Run[]; per?:
     return { geo: g, mat: m }
   }, [runs, per, speed, size])
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock, size }) => {
+    mat.uniforms.uView.value = Math.min(1.1, Math.min(size.width, size.height) / VIEW_REF)
     mat.uniforms.uTime.value = reduced ? 0.3 : clock.elapsedTime
   })
   useEffect(
