@@ -57,6 +57,19 @@ export default function Projects() {
                   </span>
                 </span>
               </button>
+              {p.link && (
+                <a
+                  href={p.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  tabIndex={open ? 0 : -1}
+                  className={`block w-fit text-sm text-[var(--link)] transition-[opacity,max-height,color] duration-500 hover:text-[var(--ink)] md:text-base ${
+                    open ? 'max-h-10 pb-2 opacity-100' : 'pointer-events-none max-h-0 overflow-hidden opacity-0'
+                  }`}
+                >
+                  {p.link.replace(/^https?:\/\//, '')} ↗
+                </a>
+              )}
             </li>
           )
         })}

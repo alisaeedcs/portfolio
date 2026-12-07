@@ -2,7 +2,7 @@ export interface Project {
   id: string
   title: string
   description: string[] // one short line each
-  shape: 'blob' | 'dotbox' | 'window' | 'robot'
+  shape: 'blob' | 'dotbox' | 'window' | 'robot' | 'card'
   link?: string
 }
 
@@ -17,5 +17,15 @@ export const projects: Project[] = [
       'think fetching things from the fridge, folding clothes, doing laundry, and more.',
     ],
     shape: 'robot',
+  },
+  {
+    id: 'swipes-alaikum',
+    title: 'swipes alaikum',
+    description: [
+      'a meal sharing platform for hungry students.',
+      'students with extra meal swipes share them with students who need a meal.',
+    ],
+    shape: 'card',
+    link: 'https://swipesalaikum.com',
   },
 ]

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { reduced } from './common'
 
 // Each project is a soft, rounded, glossy object made of simple shapes. (`points` and `pointColor` on a part are
 // leftovers from an earlier point-cloud version and aren't used.)
-type Shape = 'blob' | 'dotbox' | 'window' | 'robot'
+type Shape = 'blob' | 'dotbox' | 'window' | 'robot' | 'card'
 
 interface Part {
   geo: THREE.BufferGeometry
@@ -19,6 +20,14 @@ interface Part {
   opacity?: number
   doubleSide?: boolean
   map?: THREE.Texture
+  metalness?: number
+  envMapIntensity?: number
+  bumpMap?: THREE.Texture
+  bumpScale?: number
+  iridescence?: number
+  iridescenceIOR?: number
+  iridescenceThicknessRange?: [number, number]
+  onClick?: (uv: THREE.Vector2) => void // a tap on this part, with the spot tapped in texture space
   points: number // how many points to scatter over this part's surface
   pointColor?: string // points can differ from the solid, e.g. a dark body with bright points
 }
@@ -351,6 +360,467 @@ function buildRobot(): Part[] {
   return parts
 }
 
+// swipes alaikum: a premium red meal-swipe card. A metal-edged slab with a printed front (guilloche security lines,
+// eight-pointed-star tiling, gold foil crescent, embossed name, gold chip) and a back with a patterned stripe,
+// fine print and a holographic seal. Tap the hologram on the back for a secret.
+// To use the real logo instead of the drawn crescent, replace `drawLogo`.
+const CARD_W = 3.4
+const CARD_H = CARD_W / 1.586
+const CARD_R = 0.2
+const CARD_FONT = 'Manrope, system-ui, -apple-system, "Segoe UI", sans-serif'
+const SCRIPT_FONT = '"Segoe Script", "Snell Roundhand", "Brush Script MT", "Apple Chancery", cursive'
+const TW = 2400
+const TH = Math.round(TW / 1.586)
+
+// How recently the visitor touched the card; the camera rig waits before it sways back to the front.
+export const cardPoke = { at: -1e9 }
+
+const SEALS = ['share a meal', 'free meal*', '*with a friend', 'jazak allah khair', 'go eat']
+
+function roundedRect(w: number, h: number, r: number) {
+  const s = new THREE.Shape()
+  const x = -w / 2
+  const y = -h / 2
+  s.moveTo(x + r, y)
+  s.lineTo(x + w - r, y)
+  s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false)
+  s.lineTo(x + w, y + h - r)
+  s.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2, false)
+  s.lineTo(x + r, y + h)
+  s.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI, false)
+  s.lineTo(x, y + r)
+  s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false)
+  return s
+}
+
+// a flat rounded plate whose UVs span it exactly once, so a canvas texture fits edge to edge
+function plate(w: number, h: number, r: number, z: number, flip = false) {
+  const g = new THREE.ShapeGeometry(roundedRect(w, h, r), 32)
+  const pos = g.attributes.position
+  const uv = new Float32Array(pos.count * 2)
+  for (let i = 0; i < pos.count; i++) {
+    uv[i * 2] = (pos.getX(i) + w / 2) / w
+    uv[i * 2 + 1] = (pos.getY(i) + h / 2) / h
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+  if (flip) g.rotateY(Math.PI)
+  g.translate(0, 0, z)
+  return g
+}
+
+// a texture drawn on a canvas; it is drawn once now, again when the web fonts arrive, and on demand via `redraw`
+function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const g = c.getContext('2d')!
+  const t = new THREE.CanvasTexture(c)
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 8
+  const redraw = () => {
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.globalAlpha = 1
+    g.globalCompositeOperation = 'source-over'
+    g.clearRect(0, 0, w, h)
+    draw(g)
+    t.needsUpdate = true
+  }
+  redraw()
+  void document.fonts?.ready.then(redraw)
+  return { t, redraw }
+}
+
+function gold(g: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
+  const gr = g.createLinearGradient(x0, y0, x1, y1)
+  gr.addColorStop(0, '#fff1bd')
+  gr.addColorStop(0.35, '#f2c862')
+  gr.addColorStop(0.65, '#c68c28')
+  gr.addColorStop(1, '#f9de92')
+  return gr
+}
+
+function rr(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  g.beginPath()
+  g.moveTo(x + r, y)
+  g.arcTo(x + w, y, x + w, y + h, r)
+  g.arcTo(x + w, y + h, x, y + h, r)
+  g.arcTo(x, y + h, x, y, r)
+  g.arcTo(x, y, x + w, y, r)
+  g.closePath()
+}
+
+// a crescent moon centred on (cx, cy), in white-gold foil or a flat colour
+function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string | 'foil', shadow = true) {
+  const m = document.createElement('canvas')
+  m.width = m.height = Math.ceil(r * 3)
+  const c = m.getContext('2d')!
+  const o = m.width / 2
+  if (fill === 'foil') {
+    const gr = c.createLinearGradient(o - r, o - r, o + r, o + r)
+    gr.addColorStop(0, '#ffffff')
+    gr.addColorStop(0.5, '#fff0c8')
+    gr.addColorStop(1, '#ffd98a')
+    c.fillStyle = gr
+  } else c.fillStyle = fill
+  c.beginPath()
+  c.arc(o, o, r, 0, Math.PI * 2)
+  c.fill()
+  c.globalCompositeOperation = 'destination-out'
+  c.beginPath()
+  c.arc(o + r * 0.48, o - r * 0.16, r * 0.82, 0, Math.PI * 2)
+  c.fill()
+  g.save()
+  if (shadow) {
+    g.shadowColor = 'rgba(70,0,10,0.5)'
+    g.shadowBlur = r * 0.4
+    g.shadowOffsetY = r * 0.1
+  }
+  g.drawImage(m, cx - o, cy - o)
+  g.restore()
+}
+
+// eight-pointed stars, the kind found in Islamic geometric tiling, fading in from one corner
+function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: string, from: [number, number], to: [number, number], step = 300) {
+  const m = document.createElement('canvas')
+  m.width = w
+  m.height = h
+  const c = m.getContext('2d')!
+  c.strokeStyle = color
+  c.lineWidth = Math.max(2, (4 * step) / 300)
+  for (let gy = -1; gy * step * 0.5 < h + step; gy++) {
+    for (let gx = -1; gx * step < w + step; gx++) {
+      const cx = gx * step + (gy % 2 ? step / 2 : 0)
+      const cy = gy * step * 0.5 + step / 2
+      const a = step * 0.373
+      c.strokeRect(cx - a, cy - a, a * 2, a * 2)
+      c.save()
+      c.translate(cx, cy)
+      c.rotate(Math.PI / 4)
+      c.strokeRect(-a, -a, a * 2, a * 2)
+      c.restore()
+      c.beginPath()
+      c.arc(cx, cy, a * 0.52, 0, Math.PI * 2)
+      c.stroke()
+    }
+  }
+  c.globalCompositeOperation = 'destination-in'
+  const fade = c.createLinearGradient(from[0] * w, from[1] * h, to[0] * w, to[1] * h)
+  fade.addColorStop(0, 'rgba(0,0,0,0)')
+  fade.addColorStop(1, 'rgba(0,0,0,1)')
+  c.fillStyle = fade
+  c.fillRect(0, 0, w, h)
+  g.drawImage(m, 0, 0)
+}
+
+function drawWaves(g: CanvasRenderingContext2D, x: number, y: number, style: string | CanvasGradient) {
+  g.save()
+  g.strokeStyle = style
+  g.lineWidth = 14
+  g.lineCap = 'round'
+  for (let i = 1; i <= 4; i++) {
+    g.beginPath()
+    g.arc(x, y, 38 * i, -0.62, 0.62)
+    g.stroke()
+  }
+  g.restore()
+}
+
+// the front, in colour (`bump` false) or as the height map that makes the print feel embossed (`bump` true)
+function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
+  const W = TW
+  const H = TH
+  if (bump) {
+    g.fillStyle = '#707070'
+    g.fillRect(0, 0, W, H)
+    drawPattern(g, W, H, 'rgba(255,255,255,0.45)', [0.1, 0.9], [0.9, 0.1])
+  } else {
+    const bg = g.createLinearGradient(0, 0, W, H)
+    bg.addColorStop(0, '#d8222f')
+    bg.addColorStop(0.45, '#a80c22')
+    bg.addColorStop(1, '#5a0214')
+    g.fillStyle = bg
+    g.fillRect(0, 0, W, H)
+    drawPattern(g, W, H, 'rgba(255,214,190,0.15)', [0.05, 0.95], [0.95, 0.05])
+    const glow = g.createRadialGradient(W * 0.18, H * 0.1, 0, W * 0.18, H * 0.1, W * 0.8)
+    glow.addColorStop(0, 'rgba(255,170,150,0.3)')
+    glow.addColorStop(1, 'rgba(255,205,190,0)')
+    g.fillStyle = glow
+    g.fillRect(0, 0, W, H)
+    const vig = g.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, W * 0.78)
+    vig.addColorStop(0, 'rgba(50,0,10,0)')
+    vig.addColorStop(1, 'rgba(50,0,10,0.45)')
+    g.fillStyle = vig
+    g.fillRect(0, 0, W, H)
+  }
+
+  // gold hairline frame
+  g.save()
+  g.lineWidth = bump ? 10 : 4
+  g.strokeStyle = bump ? '#ffffff' : gold(g, 0, 0, W, H)
+  g.globalAlpha = bump ? 1 : 0.8
+  rr(g, 56, 56, W - 112, H - 112, 120)
+  g.stroke()
+  g.restore()
+
+  drawLogo(g, W * 0.145, H * 0.205, H * 0.125, bump ? '#ffffff' : 'foil', !bump)
+  drawWaves(g, W * 0.9 - 50, H * 0.2, '#ffffff')
+
+  g.textBaseline = 'alphabetic'
+  // the tagline
+  g.font = `500 ${Math.round(H * 0.052)}px ${CARD_FONT}`
+  g.fillStyle = bump ? '#bbbbbb' : 'rgba(255,255,255,0.78)'
+  g.fillText('a meal, shared.', W * 0.072, H * 0.738)
+  // the name
+  g.font = `700 ${Math.round(H * 0.135)}px ${CARD_FONT}`
+  if (!bump) {
+    g.shadowColor = 'rgba(60,0,10,0.45)'
+    g.shadowBlur = 18
+    g.shadowOffsetY = 6
+  }
+  g.fillStyle = '#ffffff'
+  g.fillText('swipes alaikum', W * 0.068, H * 0.865)
+  g.shadowColor = 'transparent'
+  if (!bump) {
+    const sheen = g.createLinearGradient(W * 0.3, 0, W * 0.7, H)
+    sheen.addColorStop(0.38, 'rgba(255,255,255,0)')
+    sheen.addColorStop(0.5, 'rgba(255,255,255,0.09)')
+    sheen.addColorStop(0.62, 'rgba(255,255,255,0)')
+    g.fillStyle = sheen
+    g.fillRect(0, 0, W, H)
+  }
+}
+
+// the back; `state` holds which easter-egg messages are showing
+function drawBack(g: CanvasRenderingContext2D) {
+  const W = TW
+  const H = TH
+  // the same red, glow, vignette and sheen as the front, so both sides read as one lit object
+  const bg = g.createLinearGradient(0, 0, W, H)
+  bg.addColorStop(0, '#d8222f')
+  bg.addColorStop(0.45, '#a80c22')
+  bg.addColorStop(1, '#5a0214')
+  g.fillStyle = bg
+  g.fillRect(0, 0, W, H)
+  drawPattern(g, W, H, 'rgba(255,214,190,0.15)', [0.05, 0.95], [0.95, 0.05])
+  const glow = g.createRadialGradient(W * 0.18, H * 0.1, 0, W * 0.18, H * 0.1, W * 0.8)
+  glow.addColorStop(0, 'rgba(255,170,150,0.3)')
+  glow.addColorStop(1, 'rgba(255,170,150,0)')
+  g.fillStyle = glow
+  g.fillRect(0, 0, W, H)
+  const vig = g.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, W * 0.78)
+  vig.addColorStop(0, 'rgba(50,0,10,0)')
+  vig.addColorStop(1, 'rgba(50,0,10,0.45)')
+  g.fillStyle = vig
+  g.fillRect(0, 0, W, H)
+
+  g.save()
+  g.lineWidth = 4
+  g.strokeStyle = gold(g, 0, 0, W, H)
+  g.globalAlpha = 0.8
+  rr(g, 56, 56, W - 112, H - 112, 120)
+  g.stroke()
+  g.restore()
+
+  // magnetic stripe: glossy black with a soft highlight, fine grain and thin gold edges
+  const sy = H * 0.13
+  const sh = H * 0.17
+  g.save()
+  g.shadowColor = 'rgba(30,0,8,0.55)'
+  g.shadowBlur = 36
+  g.shadowOffsetY = 12
+  const stripe = g.createLinearGradient(0, sy, 0, sy + sh)
+  stripe.addColorStop(0, '#2a1519')
+  stripe.addColorStop(0.18, '#120709')
+  stripe.addColorStop(0.55, '#040203')
+  stripe.addColorStop(1, '#170b0e')
+  g.fillStyle = stripe
+  g.fillRect(0, sy, W, sh)
+  g.restore()
+  g.save()
+  g.beginPath()
+  g.rect(0, sy, W, sh)
+  g.clip()
+  const gloss = g.createLinearGradient(0, sy, W, sy)
+  gloss.addColorStop(0, 'rgba(255,255,255,0)')
+  gloss.addColorStop(0.3, 'rgba(255,255,255,0.10)')
+  gloss.addColorStop(0.5, 'rgba(255,255,255,0.02)')
+  gloss.addColorStop(0.75, 'rgba(255,255,255,0.08)')
+  gloss.addColorStop(1, 'rgba(255,255,255,0)')
+  g.fillStyle = gloss
+  g.fillRect(0, sy, W, sh * 0.38)
+  g.fillStyle = 'rgba(255,255,255,0.035)'
+  for (let y = sy + 8; y < sy + sh; y += 7) g.fillRect(0, y, W, 1.5)
+  // the card's own star lattice again, finer and lighter, across the stripe
+  drawPattern(g, W, H, 'rgba(255,225,190,0.08)', [0, -1], [0, -0.9], 120)
+  g.restore()
+  g.fillStyle = gold(g, 0, 0, W, 0)
+  g.globalAlpha = 0.7
+  g.fillRect(0, sy - 2, W, 3)
+  g.fillRect(0, sy + sh - 1, W, 3)
+  g.globalAlpha = 1
+
+  // fine print
+  g.fillStyle = gold(g, 0, 0, W * 0.6, 0)
+  g.font = `600 ${Math.round(H * 0.04)}px ${CARD_FONT}`
+  g.fillText('share a swipe. feed a student.', W * 0.07, H * 0.7)
+  g.fillStyle = 'rgba(255,255,255,0.55)'
+  g.font = `500 ${Math.round(H * 0.026)}px ${CARD_FONT}`
+  const fine = ['valid at every table. void where hunger exists.', 'no expiry. no minimum. no questions asked.', 'this is not a real card. it is a real meal.']
+  fine.forEach((l, i) => g.fillText(l, W * 0.07, H * (0.765 + i * 0.045)))
+  drawLogo(g, W * 0.9, H * 0.86, H * 0.05, 'foil')
+}
+
+// the holographic seal; its message changes each time it's tapped
+function drawSeal(g: CanvasRenderingContext2D, state: { seal: number }) {
+  const w = 700
+  const h = 500
+  const bg = g.createLinearGradient(0, 0, w, h)
+  bg.addColorStop(0, '#ff9ad5')
+  bg.addColorStop(0.25, '#ffe27a')
+  bg.addColorStop(0.5, '#7dffcf')
+  bg.addColorStop(0.75, '#7aa8ff')
+  bg.addColorStop(1, '#e08aff')
+  g.fillStyle = bg
+  g.fillRect(0, 0, w, h)
+  g.strokeStyle = 'rgba(255,255,255,0.35)'
+  g.lineWidth = 3
+  for (let x = -h; x < w; x += 16) {
+    g.beginPath()
+    g.moveTo(x, h)
+    g.lineTo(x + h, 0)
+    g.stroke()
+  }
+  g.strokeStyle = 'rgba(255,255,255,0.75)'
+  g.lineWidth = 5
+  for (const a of [150, 215]) {
+    g.strokeRect(w / 2 - a / 2, h * 0.4 - a / 2, a, a)
+    g.save()
+    g.translate(w / 2, h * 0.4)
+    g.rotate(Math.PI / 4)
+    g.strokeRect(-a / 2, -a / 2, a, a)
+    g.restore()
+  }
+  drawLogo(g, w / 2, h * 0.4, 62, '#ffffff', false)
+  g.fillStyle = 'rgba(40,10,60,0.85)'
+  g.font = `700 52px ${CARD_FONT}`
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText(SEALS[state.seal % SEALS.length], w / 2, h * 0.84)
+  g.textAlign = 'left'
+}
+
+function buildCard(): Part[] {
+  const T = 0.07 // slab thickness
+  const bevel = 0.016
+  const face = T / 2 + bevel + 0.0015
+
+  const slab = new THREE.ExtrudeGeometry(roundedRect(CARD_W, CARD_H, CARD_R), {
+    depth: T,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 5,
+    curveSegments: 32,
+  })
+  slab.translate(0, 0, -T / 2)
+
+  const front = canvasTexture(TW, TH, (g) => drawFront(g, false))
+  const bump = canvasTexture(TW, TH, (g) => drawFront(g, true))
+  bump.t.colorSpace = THREE.NoColorSpace
+  const back = canvasTexture(TW, TH, (g) => drawBack(g))
+  const sealState = { seal: 0 }
+  const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState))
+
+  // the gold chip: a raised plate with etched contacts
+  const chipW = 0.56
+  const chipH = 0.44
+  const chipX = -CARD_W / 2 + 0.3 + chipW / 2
+  const chipY = 0.02
+  const chip = canvasTexture(560, 440, (g) => {
+    const gr = g.createLinearGradient(0, 0, 560, 440)
+    gr.addColorStop(0, '#fff0b0')
+    gr.addColorStop(0.4, '#e9b650')
+    gr.addColorStop(0.7, '#c58a2a')
+    gr.addColorStop(1, '#f3d27a')
+    g.fillStyle = gr
+    g.fillRect(0, 0, 560, 440)
+    g.strokeStyle = 'rgba(100,60,8,0.7)'
+    g.lineWidth = 7
+    g.beginPath()
+    g.moveTo(0, 150)
+    g.lineTo(190, 150)
+    g.lineTo(190, 290)
+    g.lineTo(0, 290)
+    g.moveTo(560, 150)
+    g.lineTo(370, 150)
+    g.lineTo(370, 290)
+    g.lineTo(560, 290)
+    g.moveTo(280, 0)
+    g.lineTo(280, 150)
+    g.moveTo(280, 290)
+    g.lineTo(280, 440)
+    g.moveTo(190, 220)
+    g.lineTo(370, 220)
+    g.stroke()
+    g.strokeRect(190, 150, 180, 140)
+    g.strokeStyle = 'rgba(255,255,255,0.35)'
+    g.lineWidth = 3
+    rr(g, 10, 10, 540, 420, 110)
+    g.stroke()
+  })
+  const chipBase = new THREE.ExtrudeGeometry(roundedRect(chipW, chipH, 0.11), { depth: 0.016, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 3, curveSegments: 24 })
+  chipBase.translate(chipX, chipY, face)
+  const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.1, face + 0.0212)
+  chipFace.translate(chipX, chipY, 0)
+
+  // the holographic seal sits on the back, at the lower right as seen from behind
+  const sealGeo = plate(0.72, 0.52, 0.12, -(face + 0.004), true)
+  sealGeo.translate(-CARD_W * 0.3, -CARD_H * 0.28, 0)
+
+  const parts: Part[] = [
+    { geo: slab, color: '#8a0c1c', roughness: 0.25, metalness: 0.8, clearcoat: 1, points: 0 },
+    { geo: plate(CARD_W, CARD_H, CARD_R, face), color: '#ffffff', map: front.t, bumpMap: bump.t, bumpScale: 2.2, roughness: 0.32, clearcoat: 1, envMapIntensity: 0.55, points: 0 },
+    {
+      geo: plate(CARD_W, CARD_H, CARD_R, -face, true),
+      color: '#ffffff',
+      map: back.t,
+      roughness: 0.34,
+      clearcoat: 1,
+      envMapIntensity: 0.55,
+      points: 0,
+    },
+    { geo: chipBase, color: '#d9a43c', roughness: 0.28, metalness: 1, clearcoat: 0.6, points: 0 },
+    { geo: chipFace, color: '#ffffff', map: chip.t, roughness: 0.22, metalness: 0.9, clearcoat: 1, points: 0 },
+    {
+      geo: sealGeo,
+      color: '#ffffff',
+      map: seal.t,
+      roughness: 0.16,
+      metalness: 0.65,
+      clearcoat: 1,
+      iridescence: 1,
+      iridescenceIOR: 1.9,
+      iridescenceThicknessRange: [220, 720],
+      envMapIntensity: 1.3,
+      points: 0,
+      onClick: () => {
+        sealState.seal++
+        seal.redraw()
+      },
+    },
+  ]
+
+  // centre and scale to sit inside the viewer, like the other objects
+  let radius = 0
+  for (const p of parts) {
+    const pos = p.geo.attributes.position
+    for (let i = 0; i < pos.count; i++) radius = Math.max(radius, Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i)))
+  }
+  const k = 2.1 / radius
+  for (const p of parts) p.geo.scale(k, k, k)
+  return parts
+}
+
 function build(shape: Shape): Part[] {
   if (shape === 'blob') {
     let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1.2, 6)
@@ -370,6 +840,7 @@ function build(shape: Shape): Part[] {
   }
 
   if (shape === 'robot') return buildRobot()
+  if (shape === 'card') return buildCard()
 
   if (shape === 'dotbox') {
     const body = new RoundedBoxGeometry(2.2, 2.9, 0.5, 6, 0.22)
@@ -446,10 +917,33 @@ export default function ProjectObject({ shape, play = true }: { shape: Shape; pl
             depthWrite: (part.opacity ?? 1) >= 1,
             side: part.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
             map: part.map ?? null,
+            metalness: part.metalness ?? 0,
+            envMapIntensity: part.envMapIntensity ?? 1,
+            bumpMap: part.bumpMap ?? null,
+            bumpScale: part.bumpScale ?? 1,
+            iridescence: part.iridescence ?? 0,
+            iridescenceIOR: part.iridescenceIOR ?? 1.3,
+            iridescenceThicknessRange: part.iridescenceThicknessRange ?? [100, 400],
           }),
       ),
     [parts],
   )
+
+  // the card is shiny metal and glass-like gloss, which needs something to reflect; the others are lit by plain lights
+  const gl = useThree((s) => s.gl)
+  const scene = useThree((s) => s.scene)
+  useEffect(() => {
+    if (shape !== 'card') return
+    const pmrem = new THREE.PMREMGenerator(gl)
+    const room = new RoomEnvironment()
+    const env = pmrem.fromScene(room, 0.04).texture
+    scene.environment = env
+    return () => {
+      scene.environment = null
+      env.dispose()
+      pmrem.dispose()
+    }
+  }, [shape, gl, scene])
 
   const group = useRef<THREE.Group>(null)
   const born = useRef(-1)
@@ -475,6 +969,7 @@ export default function ProjectObject({ shape, play = true }: { shape: Shape; pl
       parts.forEach((p) => {
         p.geo.dispose()
         p.map?.dispose()
+        p.bumpMap?.dispose()
       })
     },
     [mats, parts],
@@ -482,12 +977,26 @@ export default function ProjectObject({ shape, play = true }: { shape: Shape; pl
 
   return (
     <>
-      <ambientLight intensity={1.1} />
-      <directionalLight position={[3, 4, 5]} intensity={2.4} />
+      <ambientLight intensity={shape === 'card' ? 0.3 : 1.1} />
+      <directionalLight position={[3, 4, 5]} intensity={shape === 'card' ? 1.6 : 2.4} />
       <directionalLight position={[-4, 2, -3]} intensity={0.9} color="#ffd9e6" />
       <group ref={group}>
         {parts.map((part, i) => (
-          <mesh key={i} geometry={part.geo} material={mats[i]} />
+          <mesh
+            key={i}
+            geometry={part.geo}
+            material={mats[i]}
+            onClick={
+              part.onClick
+                ? (e) => {
+                    if (e.delta > 8 || !e.uv) return // a drag, not a tap
+                    e.stopPropagation()
+                    cardPoke.at = performance.now()
+                    part.onClick!(e.uv)
+                  }
+                : undefined
+            }
+          />
         ))}
       </group>
     </>
