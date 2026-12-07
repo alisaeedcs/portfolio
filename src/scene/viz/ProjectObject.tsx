@@ -373,7 +373,7 @@ const TW = 2400
 const TH = Math.round(TW / 1.586)
 
 // How recently the visitor touched the card; the camera rig waits before it sways back to the front.
-export const cardPoke = { at: -1e9 }
+export const cardPoke = { at: -1e9, facingBack: false }
 
 const SEALS = ['share a meal', 'free meal*', '*with a friend', 'jazak allah khair', 'go eat']
 
@@ -667,7 +667,6 @@ function drawBack(g: CanvasRenderingContext2D) {
   g.font = `500 ${Math.round(H * 0.026)}px ${CARD_FONT}`
   const fine = ['valid at every table. void where hunger exists.', 'no expiry. no minimum. no questions asked.', 'this is not a real card. it is a real meal.']
   fine.forEach((l, i) => g.fillText(l, W * 0.07, H * (0.765 + i * 0.045)))
-  drawLogo(g, W * 0.9, H * 0.86, H * 0.05, 'foil')
 }
 
 // the holographic seal; its message changes each time it's tapped
@@ -768,9 +767,9 @@ function buildCard(): Part[] {
     rr(g, 10, 10, 540, 420, 110)
     g.stroke()
   })
-  const chipBase = new THREE.ExtrudeGeometry(roundedRect(chipW, chipH, 0.11), { depth: 0.016, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 3, curveSegments: 24 })
+  const chipBase = new THREE.ExtrudeGeometry(roundedRect(chipW, chipH, 0.11), { depth: 0.005, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 3, curveSegments: 24 })
   chipBase.translate(chipX, chipY, face)
-  const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.1, face + 0.0212)
+  const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.1, face + 0.0115)
   chipFace.translate(chipX, chipY, 0)
 
   // the holographic seal sits on the back, at the lower right as seen from behind
@@ -898,7 +897,23 @@ const easeOutBack = (t: number) => {
 const easeInOut = (t: number) => t * t * (3 - 2 * t)
 
 // The object itself, as a solid. It settles into place with a small bounce when it appears.
-export default function ProjectObject({ shape, play = true }: { shape: Shape; play?: boolean }) {
+// The lights for whichever object is showing. They live apart from the objects so the scene always has the same lights,
+// which keeps every object's shaders compiled ahead of time and ready for when it's shown.
+export function ProjectLights({ shape }: { shape: Shape | null }) {
+  const card = shape === 'card'
+  return (
+    <>
+      <ambientLight intensity={card ? 0.3 : 1.1} />
+      <directionalLight position={[3, 4, 5]} intensity={card ? 1.6 : 2.4} />
+      <directionalLight position={[-4, 2, -3]} intensity={0.9} color="#ffd9e6" />
+    </>
+  )
+}
+
+// The object itself, as a solid. It settles into place with a small bounce when it appears. Every project's object is
+// mounted ahead of time: one that isn't `active` is kept tiny for a few frames, so its shaders and textures get
+// compiled and uploaded while nobody is looking, then hidden until it's needed.
+export default function ProjectObject({ shape, play = true, active = true }: { shape: Shape; play?: boolean; active?: boolean }) {
   const parts = useMemo(() => build(shape), [shape])
 
   const mats = useMemo(
@@ -931,25 +946,34 @@ export default function ProjectObject({ shape, play = true }: { shape: Shape; pl
 
   // the card is shiny metal and glass-like gloss, which needs something to reflect; the others are lit by plain lights
   const gl = useThree((s) => s.gl)
-  const scene = useThree((s) => s.scene)
   useEffect(() => {
     if (shape !== 'card') return
     const pmrem = new THREE.PMREMGenerator(gl)
-    const room = new RoomEnvironment()
-    const env = pmrem.fromScene(room, 0.04).texture
-    scene.environment = env
+    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    mats.forEach((m) => {
+      m.envMap = env
+      m.needsUpdate = true
+    })
     return () => {
-      scene.environment = null
       env.dispose()
       pmrem.dispose()
     }
-  }, [shape, gl, scene])
+  }, [shape, gl, mats])
 
   const group = useRef<THREE.Group>(null)
   const born = useRef(-1)
+  const warmFrames = useRef(0)
   useFrame(({ clock }) => {
     const g = group.current
     if (!g) return
+    if (!active) {
+      // not shown: tiny for a few frames so it gets prepared, then hidden
+      born.current = -1
+      g.scale.setScalar(0.001)
+      g.visible = warmFrames.current++ < 6
+      return
+    }
+    g.visible = true
     if (!play) {
       // waiting, invisible, to be revealed: hold the starting pose so the settle-in plays when it is shown
       born.current = -1
@@ -976,29 +1000,24 @@ export default function ProjectObject({ shape, play = true }: { shape: Shape; pl
   )
 
   return (
-    <>
-      <ambientLight intensity={shape === 'card' ? 0.3 : 1.1} />
-      <directionalLight position={[3, 4, 5]} intensity={shape === 'card' ? 1.6 : 2.4} />
-      <directionalLight position={[-4, 2, -3]} intensity={0.9} color="#ffd9e6" />
-      <group ref={group}>
-        {parts.map((part, i) => (
-          <mesh
-            key={i}
-            geometry={part.geo}
-            material={mats[i]}
-            onClick={
-              part.onClick
-                ? (e) => {
-                    if (e.delta > 8 || !e.uv) return // a drag, not a tap
-                    e.stopPropagation()
-                    cardPoke.at = performance.now()
-                    part.onClick!(e.uv)
-                  }
-                : undefined
-            }
-          />
-        ))}
-      </group>
-    </>
+    <group ref={group}>
+      {parts.map((part, i) => (
+        <mesh
+          key={i}
+          geometry={part.geo}
+          material={mats[i]}
+          onClick={
+            active && part.onClick
+              ? (e) => {
+                  if (e.delta > 8 || !e.uv) return // a drag, not a tap
+                  e.stopPropagation()
+                  cardPoke.at = performance.now()
+                  part.onClick!(e.uv)
+                }
+              : undefined
+          }
+        />
+      ))}
+    </group>
   )
 }
