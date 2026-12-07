@@ -361,8 +361,8 @@ function buildRobot(): Part[] {
 }
 
 // swipes alaikum: a premium red meal-swipe card. A metal-edged slab with a printed front (guilloche security lines,
-// eight-pointed-star tiling, gold foil crescent, embossed name, gold chip) and a back with a stripe, a signature panel,
-// fine print and a holographic seal. Tap things on the back: the signature panel and the hologram have secrets.
+// eight-pointed-star tiling, gold foil crescent, embossed name, gold chip) and a back with a patterned stripe,
+// fine print and a holographic seal. Tap the hologram on the back for a secret.
 // To use the real logo instead of the drawn crescent, replace `drawLogo`.
 const CARD_W = 3.4
 const CARD_H = CARD_W / 1.586
@@ -375,7 +375,6 @@ const TH = Math.round(TW / 1.586)
 // How recently the visitor touched the card; the camera rig waits before it sways back to the front.
 export const cardPoke = { at: -1e9 }
 
-const SIGNATURES = ['a hungry student', 'thank you ♥', 'go eat something', 'you are loved', 'made by ali']
 const SEALS = ['share a meal', 'free meal*', '*with a friend', 'jazak allah khair', 'go eat']
 
 function roundedRect(w: number, h: number, r: number) {
@@ -481,19 +480,18 @@ function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number
 }
 
 // eight-pointed stars, the kind found in Islamic geometric tiling, fading in from one corner
-function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: string, from: [number, number], to: [number, number]) {
+function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: string, from: [number, number], to: [number, number], step = 300) {
   const m = document.createElement('canvas')
   m.width = w
   m.height = h
   const c = m.getContext('2d')!
-  const step = 300
   c.strokeStyle = color
-  c.lineWidth = 4
+  c.lineWidth = Math.max(2, (4 * step) / 300)
   for (let gy = -1; gy * step * 0.5 < h + step; gy++) {
     for (let gx = -1; gx * step < w + step; gx++) {
       const cx = gx * step + (gy % 2 ? step / 2 : 0)
       const cy = gy * step * 0.5 + step / 2
-      const a = 112
+      const a = step * 0.373
       c.strokeRect(cx - a, cy - a, a * 2, a * 2)
       c.save()
       c.translate(cx, cy)
@@ -571,7 +569,7 @@ function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
   // the tagline
   g.font = `500 ${Math.round(H * 0.052)}px ${CARD_FONT}`
   g.fillStyle = bump ? '#bbbbbb' : 'rgba(255,255,255,0.78)'
-  g.fillText('a meal, shared.', W * 0.072, H * 0.7)
+  g.fillText('a meal, shared.', W * 0.072, H * 0.738)
   // the name
   g.font = `700 ${Math.round(H * 0.135)}px ${CARD_FONT}`
   if (!bump) {
@@ -593,78 +591,73 @@ function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
 }
 
 // the back; `state` holds which easter-egg messages are showing
-function drawBack(g: CanvasRenderingContext2D, state: { sig: number }) {
+function drawBack(g: CanvasRenderingContext2D) {
   const W = TW
   const H = TH
+  // the same red, glow, vignette and sheen as the front, so both sides read as one lit object
   const bg = g.createLinearGradient(0, 0, W, H)
-  bg.addColorStop(0, '#860a1d')
-  bg.addColorStop(1, '#3a0510')
+  bg.addColorStop(0, '#d8222f')
+  bg.addColorStop(0.45, '#a80c22')
+  bg.addColorStop(1, '#5a0214')
   g.fillStyle = bg
   g.fillRect(0, 0, W, H)
-  drawPattern(g, W, H, 'rgba(242,200,98,0.2)', [0.0, 0.0], [1, 1])
-  const vig = g.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, W * 0.8)
-  vig.addColorStop(0, 'rgba(20,0,5,0)')
-  vig.addColorStop(1, 'rgba(20,0,5,0.5)')
+  drawPattern(g, W, H, 'rgba(255,214,190,0.15)', [0.05, 0.95], [0.95, 0.05])
+  const glow = g.createRadialGradient(W * 0.18, H * 0.1, 0, W * 0.18, H * 0.1, W * 0.8)
+  glow.addColorStop(0, 'rgba(255,170,150,0.3)')
+  glow.addColorStop(1, 'rgba(255,170,150,0)')
+  g.fillStyle = glow
+  g.fillRect(0, 0, W, H)
+  const vig = g.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, W * 0.78)
+  vig.addColorStop(0, 'rgba(50,0,10,0)')
+  vig.addColorStop(1, 'rgba(50,0,10,0.45)')
   g.fillStyle = vig
   g.fillRect(0, 0, W, H)
 
   g.save()
   g.lineWidth = 4
   g.strokeStyle = gold(g, 0, 0, W, H)
-  g.globalAlpha = 0.7
+  g.globalAlpha = 0.8
   rr(g, 56, 56, W - 112, H - 112, 120)
   g.stroke()
   g.restore()
 
-  // magnetic stripe, with a soft gloss
-  const stripe = g.createLinearGradient(0, H * 0.13, 0, H * 0.3)
-  stripe.addColorStop(0, '#1a0c0e')
-  stripe.addColorStop(0.5, '#050203')
-  stripe.addColorStop(1, '#150a0c')
-  g.fillStyle = stripe
-  g.fillRect(0, H * 0.13, W, H * 0.17)
-
-  // signature panel: cream, with fine diagonal security lines
-  const px = W * 0.07
-  const py = H * 0.43
-  const pw = W * 0.56
-  const ph = H * 0.15
+  // magnetic stripe: glossy black with a soft highlight, fine grain and thin gold edges
+  const sy = H * 0.13
+  const sh = H * 0.17
   g.save()
-  rr(g, px, py, pw, ph, 14)
-  g.clip()
-  g.fillStyle = '#f7f0e0'
-  g.fillRect(px, py, pw, ph)
-  g.strokeStyle = 'rgba(190,40,50,0.18)'
-  g.lineWidth = 2
-  for (let x = px - ph; x < px + pw; x += 22) {
-    g.beginPath()
-    g.moveTo(x, py + ph)
-    g.lineTo(x + ph, py)
-    g.stroke()
-  }
+  g.shadowColor = 'rgba(30,0,8,0.55)'
+  g.shadowBlur = 36
+  g.shadowOffsetY = 12
+  const stripe = g.createLinearGradient(0, sy, 0, sy + sh)
+  stripe.addColorStop(0, '#2a1519')
+  stripe.addColorStop(0.18, '#120709')
+  stripe.addColorStop(0.55, '#040203')
+  stripe.addColorStop(1, '#170b0e')
+  g.fillStyle = stripe
+  g.fillRect(0, sy, W, sh)
   g.restore()
-  g.fillStyle = '#2d1a1e'
-  g.font = `italic 500 ${Math.round(H * 0.085)}px ${SCRIPT_FONT}`
-  g.textBaseline = 'middle'
-  g.fillText(SIGNATURES[state.sig % SIGNATURES.length], px + 40, py + ph * 0.55)
-  g.fillStyle = 'rgba(255,255,255,0.7)'
-  g.font = `500 ${Math.round(H * 0.026)}px ${CARD_FONT}`
-  g.textBaseline = 'alphabetic'
-  g.fillText('AUTHORIZED SIGNATURE', px, py - 14)
-
-  // the security code
-  const cx = W * 0.67
-  g.fillStyle = '#f7f0e0'
-  rr(g, cx, py, W * 0.11, ph, 14)
-  g.fill()
-  g.fillStyle = '#2d1a1e'
-  g.font = `italic 700 ${Math.round(H * 0.08)}px ${CARD_FONT}`
-  g.textBaseline = 'middle'
-  g.fillText('786', cx + W * 0.018, py + ph * 0.55)
-  g.fillStyle = 'rgba(255,255,255,0.7)'
-  g.font = `500 ${Math.round(H * 0.026)}px ${CARD_FONT}`
-  g.textBaseline = 'alphabetic'
-  g.fillText('CODE', cx, py - 14)
+  g.save()
+  g.beginPath()
+  g.rect(0, sy, W, sh)
+  g.clip()
+  const gloss = g.createLinearGradient(0, sy, W, sy)
+  gloss.addColorStop(0, 'rgba(255,255,255,0)')
+  gloss.addColorStop(0.3, 'rgba(255,255,255,0.10)')
+  gloss.addColorStop(0.5, 'rgba(255,255,255,0.02)')
+  gloss.addColorStop(0.75, 'rgba(255,255,255,0.08)')
+  gloss.addColorStop(1, 'rgba(255,255,255,0)')
+  g.fillStyle = gloss
+  g.fillRect(0, sy, W, sh * 0.38)
+  g.fillStyle = 'rgba(255,255,255,0.035)'
+  for (let y = sy + 8; y < sy + sh; y += 7) g.fillRect(0, y, W, 1.5)
+  // the card's own star lattice again, finer and lighter, across the stripe
+  drawPattern(g, W, H, 'rgba(255,225,190,0.08)', [0, -1], [0, -0.9], 120)
+  g.restore()
+  g.fillStyle = gold(g, 0, 0, W, 0)
+  g.globalAlpha = 0.7
+  g.fillRect(0, sy - 2, W, 3)
+  g.fillRect(0, sy + sh - 1, W, 3)
+  g.globalAlpha = 1
 
   // fine print
   g.fillStyle = gold(g, 0, 0, W * 0.6, 0)
@@ -674,7 +667,7 @@ function drawBack(g: CanvasRenderingContext2D, state: { sig: number }) {
   g.font = `500 ${Math.round(H * 0.026)}px ${CARD_FONT}`
   const fine = ['valid at every table. void where hunger exists.', 'no expiry. no minimum. no questions asked.', 'this is not a real card. it is a real meal.']
   fine.forEach((l, i) => g.fillText(l, W * 0.07, H * (0.765 + i * 0.045)))
-  drawLogo(g, W * 0.9, H * 0.09, H * 0.045, 'foil')
+  drawLogo(g, W * 0.9, H * 0.86, H * 0.05, 'foil')
 }
 
 // the holographic seal; its message changes each time it's tapped
@@ -734,8 +727,7 @@ function buildCard(): Part[] {
   const front = canvasTexture(TW, TH, (g) => drawFront(g, false))
   const bump = canvasTexture(TW, TH, (g) => drawFront(g, true))
   bump.t.colorSpace = THREE.NoColorSpace
-  const backState = { sig: 0 }
-  const back = canvasTexture(TW, TH, (g) => drawBack(g, backState))
+  const back = canvasTexture(TW, TH, (g) => drawBack(g))
   const sealState = { seal: 0 }
   const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState))
 
@@ -754,20 +746,23 @@ function buildCard(): Part[] {
     g.fillRect(0, 0, 560, 440)
     g.strokeStyle = 'rgba(100,60,8,0.7)'
     g.lineWidth = 7
-    g.lineCap = 'round'
-    // soft, rounded contacts: a centre pad, a bar each side, and the dividers above and below
-    rr(g, 180, 140, 200, 160, 44)
-    g.stroke()
     g.beginPath()
-    g.moveTo(180, 220)
-    g.lineTo(46, 220)
-    g.moveTo(380, 220)
-    g.lineTo(514, 220)
-    g.moveTo(280, 140)
-    g.lineTo(280, 46)
-    g.moveTo(280, 300)
-    g.lineTo(280, 394)
+    g.moveTo(0, 150)
+    g.lineTo(190, 150)
+    g.lineTo(190, 290)
+    g.lineTo(0, 290)
+    g.moveTo(560, 150)
+    g.lineTo(370, 150)
+    g.lineTo(370, 290)
+    g.lineTo(560, 290)
+    g.moveTo(280, 0)
+    g.lineTo(280, 150)
+    g.moveTo(280, 290)
+    g.lineTo(280, 440)
+    g.moveTo(190, 220)
+    g.lineTo(370, 220)
     g.stroke()
+    g.strokeRect(190, 150, 180, 140)
     g.strokeStyle = 'rgba(255,255,255,0.35)'
     g.lineWidth = 3
     rr(g, 10, 10, 540, 420, 110)
@@ -793,13 +788,6 @@ function buildCard(): Part[] {
       clearcoat: 1,
       envMapIntensity: 0.55,
       points: 0,
-      onClick: (uv) => {
-        // the signature panel
-        if (uv.x > 0.07 && uv.x < 0.63 && uv.y > 1 - 0.58 && uv.y < 1 - 0.43) {
-          backState.sig++
-          back.redraw()
-        }
-      },
     },
     { geo: chipBase, color: '#d9a43c', roughness: 0.28, metalness: 1, clearcoat: 0.6, points: 0 },
     { geo: chipFace, color: '#ffffff', map: chip.t, roughness: 0.22, metalness: 0.9, clearcoat: 1, points: 0 },
