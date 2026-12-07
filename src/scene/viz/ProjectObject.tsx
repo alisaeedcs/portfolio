@@ -831,7 +831,7 @@ function buildCard(): Part[] {
 }
 
 // What the chrome reflects. A plain bright room makes chrome look like pale glass, so this is a dark studio with a bright
-// overhead, a few tall strip lights and a warm accent: chrome only looks like chrome with contrast to reflect.
+// overhead and one tall strip light for each face: chrome only looks like chrome with contrast to reflect.
 function chromeEnvironment() {
   const c = document.createElement('canvas')
   c.width = 1024
@@ -849,9 +849,8 @@ function chromeEnvironment() {
     g.fillStyle = color
     g.fillRect(u0 * 1024, v0 * 512, (u1 - u0) * 1024, (v1 - v0) * 512)
   }
-  for (const u of [0.1, 0.25, 0.4, 0.6, 0.75, 0.9]) box(u - 0.012, u + 0.012, 0.18, 0.9, '#ffffff')
-  box(0.17, 0.2, 0.3, 0.8, '#e6e6e6')
-  box(0.67, 0.7, 0.3, 0.8, '#d4d4d4')
+  // one tall strip light for each face of the block, so only one band of light crosses a face at a time
+  for (const u of [0.25, 0.75]) box(u - 0.02, u + 0.02, 0.15, 0.95, '#ffffff')
   box(0.05, 0.45, 0.04, 0.12, '#ffffff')
   box(0.55, 0.95, 0.04, 0.12, '#ffffff')
   const tex = new THREE.CanvasTexture(c)
@@ -1174,7 +1173,8 @@ export function ProjectLights({ shape }: { shape: Shape | null }) {
   useFrame(({ clock }) => {
     const l = glow.current
     if (!l) return
-    if (!card || reduced) {
+    if (shape !== 'card' || reduced) {
+      // only the card gets the sweep; the chrome block has the reflections moving over it already
       l.intensity = 0
       return
     }
