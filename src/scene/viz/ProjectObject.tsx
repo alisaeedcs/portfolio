@@ -14,6 +14,7 @@ interface Part {
   geo: THREE.BufferGeometry
   color: string
   roughness?: number
+  clearcoatRoughness?: number
   clearcoat?: number
   emissive?: string
   emissiveIntensity?: number
@@ -371,6 +372,7 @@ const CARD_FONT = 'Manrope, system-ui, -apple-system, "Segoe UI", sans-serif'
 const SCRIPT_FONT = '"Segoe Script", "Snell Roundhand", "Brush Script MT", "Apple Chancery", cursive'
 const TW = 2400
 const TH = Math.round(TW / 1.586)
+const TEX = 4 / 3 // the card's textures are drawn at this many pixels per unit, so they stay sharp up close
 
 // How recently the visitor touched the card; the camera rig waits before it sways back to the front.
 export const cardPoke = { at: -1e9, facingBack: false }
@@ -409,16 +411,16 @@ function plate(w: number, h: number, r: number, z: number, flip = false) {
 }
 
 // a texture drawn on a canvas; it is drawn once now, again when the web fonts arrive, and on demand via `redraw`
-function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
+function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, scale = 1) {
   const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
+  c.width = Math.round(w * scale)
+  c.height = Math.round(h * scale)
   const g = c.getContext('2d')!
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+  t.anisotropy = 16
   const redraw = () => {
-    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.setTransform(scale, 0, 0, scale, 0, 0)
     g.globalAlpha = 1
     g.globalCompositeOperation = 'source-over'
     g.clearRect(0, 0, w, h)
@@ -451,10 +453,13 @@ function rr(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: num
 
 // a crescent moon centred on (cx, cy), in white-gold foil or a flat colour
 function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string | 'foil', shadow = true) {
+  const k = g.getTransform().a // how many pixels per unit this canvas is drawn at
   const m = document.createElement('canvas')
-  m.width = m.height = Math.ceil(r * 3)
+  const L = Math.ceil(r * 3)
+  m.width = m.height = Math.ceil(L * k)
   const c = m.getContext('2d')!
-  const o = m.width / 2
+  c.scale(m.width / L, m.width / L)
+  const o = L / 2
   if (fill === 'foil') {
     const gr = c.createLinearGradient(o - r, o - r, o + r, o + r)
     gr.addColorStop(0, '#ffffff')
@@ -472,19 +477,21 @@ function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number
   g.save()
   if (shadow) {
     g.shadowColor = 'rgba(70,0,10,0.5)'
-    g.shadowBlur = r * 0.4
-    g.shadowOffsetY = r * 0.1
+    g.shadowBlur = r * 0.4 * k
+    g.shadowOffsetY = r * 0.1 * k
   }
-  g.drawImage(m, cx - o, cy - o)
+  g.drawImage(m, cx - o, cy - o, L, L)
   g.restore()
 }
 
 // eight-pointed stars, the kind found in Islamic geometric tiling, fading in from one corner
 function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: string, from: [number, number], to: [number, number], step = 300) {
+  const k = g.getTransform().a
   const m = document.createElement('canvas')
-  m.width = w
-  m.height = h
+  m.width = Math.ceil(w * k)
+  m.height = Math.ceil(h * k)
   const c = m.getContext('2d')!
+  c.scale(k, k)
   c.strokeStyle = color
   c.lineWidth = Math.max(2, (4 * step) / 300)
   for (let gy = -1; gy * step * 0.5 < h + step; gy++) {
@@ -509,7 +516,7 @@ function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: s
   fade.addColorStop(1, 'rgba(0,0,0,1)')
   c.fillStyle = fade
   c.fillRect(0, 0, w, h)
-  g.drawImage(m, 0, 0)
+  g.drawImage(m, 0, 0, w, h)
 }
 
 function drawWaves(g: CanvasRenderingContext2D, x: number, y: number, style: string | CanvasGradient) {
@@ -574,8 +581,8 @@ function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
   g.font = `700 ${Math.round(H * 0.135)}px ${CARD_FONT}`
   if (!bump) {
     g.shadowColor = 'rgba(60,0,10,0.45)'
-    g.shadowBlur = 18
-    g.shadowOffsetY = 6
+    g.shadowBlur = 18 * g.getTransform().a
+    g.shadowOffsetY = 6 * g.getTransform().a
   }
   g.fillStyle = '#ffffff'
   g.fillText('swipes alaikum', W * 0.068, H * 0.865)
@@ -626,8 +633,8 @@ function drawBack(g: CanvasRenderingContext2D) {
   const sh = H * 0.17
   g.save()
   g.shadowColor = 'rgba(30,0,8,0.55)'
-  g.shadowBlur = 36
-  g.shadowOffsetY = 12
+  g.shadowBlur = 36 * g.getTransform().a
+  g.shadowOffsetY = 12 * g.getTransform().a
   const stripe = g.createLinearGradient(0, sy, 0, sy + sh)
   stripe.addColorStop(0, '#2a1519')
   stripe.addColorStop(0.18, '#120709')
@@ -723,12 +730,12 @@ function buildCard(): Part[] {
   })
   slab.translate(0, 0, -T / 2)
 
-  const front = canvasTexture(TW, TH, (g) => drawFront(g, false))
+  const front = canvasTexture(TW, TH, (g) => drawFront(g, false), TEX)
   const bump = canvasTexture(TW, TH, (g) => drawFront(g, true))
   bump.t.colorSpace = THREE.NoColorSpace
-  const back = canvasTexture(TW, TH, (g) => drawBack(g))
+  const back = canvasTexture(TW, TH, (g) => drawBack(g), TEX)
   const sealState = { seal: 0 }
-  const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState))
+  const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState), 2.5)
 
   // the gold chip: a raised plate with etched contacts
   const chipW = 0.56
@@ -766,7 +773,7 @@ function buildCard(): Part[] {
     g.lineWidth = 3
     rr(g, 10, 10, 540, 420, 110)
     g.stroke()
-  })
+  }, 2)
   const chipBase = new THREE.ExtrudeGeometry(roundedRect(chipW, chipH, 0.11), { depth: 0.005, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 3, curveSegments: 24 })
   chipBase.translate(chipX, chipY, face)
   const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.1, face + 0.0115)
@@ -778,13 +785,14 @@ function buildCard(): Part[] {
 
   const parts: Part[] = [
     { geo: slab, color: '#8a0c1c', roughness: 0.25, metalness: 0.8, clearcoat: 1, points: 0 },
-    { geo: plate(CARD_W, CARD_H, CARD_R, face), color: '#ffffff', map: front.t, bumpMap: bump.t, bumpScale: 2.2, roughness: 0.32, clearcoat: 1, envMapIntensity: 0.55, points: 0 },
+    { geo: plate(CARD_W, CARD_H, CARD_R, face), color: '#ffffff', map: front.t, bumpMap: bump.t, bumpScale: 2.2, roughness: 0.45, clearcoat: 1, clearcoatRoughness: 0.38, envMapIntensity: 0.55, points: 0 },
     {
       geo: plate(CARD_W, CARD_H, CARD_R, -face, true),
       color: '#ffffff',
       map: back.t,
-      roughness: 0.34,
+      roughness: 0.45,
       clearcoat: 1,
+      clearcoatRoughness: 0.38,
       envMapIntensity: 0.55,
       points: 0,
     },
@@ -896,16 +904,31 @@ const easeOutBack = (t: number) => {
 }
 const easeInOut = (t: number) => t * t * (3 - 2 * t)
 
-// The object itself, as a solid. It settles into place with a small bounce when it appears.
 // The lights for whichever object is showing. They live apart from the objects so the scene always has the same lights,
 // which keeps every object's shaders compiled ahead of time and ready for when it's shown.
 export function ProjectLights({ shape }: { shape: Shape | null }) {
   const card = shape === 'card'
+  const glow = useRef<THREE.PointLight>(null)
+  // For the card, a light drifts diagonally across its face every few seconds, so the shine travels over the whole card
+  // instead of only catching one edge. It's always in the scene (switched off for the others) so the lights never change.
+  useFrame(({ clock }) => {
+    const l = glow.current
+    if (!l) return
+    if (!card || reduced) {
+      l.intensity = 0
+      return
+    }
+    const p = Math.min(1, (clock.elapsedTime % 5.2) / 2.4)
+    const e = easeInOut(p)
+    l.position.set(-2.6 + 5.2 * e, -1.7 + 3.4 * e, 1.5)
+    l.intensity = p >= 1 ? 0 : 10 * Math.sin(Math.PI * p)
+  })
   return (
     <>
       <ambientLight intensity={card ? 0.3 : 1.1} />
       <directionalLight position={[3, 4, 5]} intensity={card ? 1.6 : 2.4} />
       <directionalLight position={[-4, 2, -3]} intensity={0.9} color="#ffd9e6" />
+      <pointLight ref={glow} intensity={0} decay={2} color="#fff3ec" />
     </>
   )
 }
@@ -924,7 +947,7 @@ export default function ProjectObject({ shape, play = true, active = true }: { s
             color: part.color,
             roughness: part.roughness ?? 0.4,
             clearcoat: part.clearcoat ?? 0,
-            clearcoatRoughness: 0.15,
+            clearcoatRoughness: part.clearcoatRoughness ?? 0.15,
             emissive: part.emissive ?? '#000000',
             emissiveIntensity: part.emissiveIntensity ?? 0,
             transparent: (part.opacity ?? 1) < 1,

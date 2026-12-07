@@ -144,7 +144,7 @@ export default function ProjectsViz() {
       className="pointer-events-none absolute bottom-12 left-6 right-6 h-[32vh] lg:bottom-auto lg:left-auto lg:right-10 lg:top-32 lg:h-[min(72vh,40rem)] lg:w-[42vw]"
     >
       <div aria-hidden className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
-        <Canvas dpr={[1, 1.75]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
+        <Canvas dpr={[1, 2]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
           <ProjectLights shape={shown?.shape ?? null} />
           {projects.map((p, i) =>
             i < warm || p === shown ? <ProjectObject key={p.id} shape={p.shape} play={visible} active={p === shown} /> : null,
