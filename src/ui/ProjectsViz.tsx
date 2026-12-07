@@ -7,23 +7,32 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { projects, type Project } from '../content/projects'
 import { useStore } from '../store'
 import { reduced } from '../scene/viz/common'
-import ProjectObject from '../scene/viz/ProjectObject'
+import ProjectObject, { cardPoke } from '../scene/viz/ProjectObject'
 
 const FADE_MS = 500 // matches the opacity transition below
 const RADIUS = 2.2 // radius of a sphere around the origin that holds every object
 
 const SWING = 0.85 // how far (radians, about 49 degrees) the front-facing robot sways each way
 
+// The card circles in a small loop instead: it turns far enough to show a sliver of its back and tips up and down a
+// little as it goes, so its corner traces a squashed circle. A visitor who grabs it can spin it to the back to poke
+// around; it stays where they left it for a few seconds before it drifts back to the front.
+const CARD_TURN = 1.6 // about 92 degrees each way
+const CARD_TIP = 0.2 // radians up and down
+const CARD_BASE = 0.2 // resting height of the camera, as an angle above the card
+const CARD_HOLD_MS = 6000
+
 // Backs the camera off far enough that the object fits the panel at any angle. Zoom is off, so it stays fitted.
 // Most objects turn all the way round on their own. With `swing`, the object stays facing the front and sways gently
 // from side to side instead. A drag can spin it all the way round; when the drag ends, it eases back (the short way)
 // to facing the front and carries on swaying.
-function Rig({ swing }: { swing: boolean }) {
+function Rig({ swing, card }: { swing: boolean; card: boolean }) {
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera
   const size = useThree((s) => s.size)
   const controls = useRef<OrbitControlsImpl>(null)
   const dragging = useRef(false)
   const azimuth = useRef(0)
+  const elevation = useRef(CARD_BASE)
 
   useEffect(() => {
     const vHalf = THREE.MathUtils.degToRad(camera.fov) / 2
@@ -33,6 +42,7 @@ function Rig({ swing }: { swing: boolean }) {
     camera.position.set(dx, dy, dz).normalize().multiplyScalar(dist)
     camera.lookAt(0, 0, 0)
     azimuth.current = 0
+    elevation.current = Math.atan2(dy, dz)
     controls.current?.update()
   }, [camera, size.width, size.height, swing])
 
@@ -40,17 +50,28 @@ function Rig({ swing }: { swing: boolean }) {
     const c = controls.current
     if (!swing || !c) return
     const p = camera.position
-    const radius = Math.hypot(p.x, p.z)
-    if (dragging.current) {
-      azimuth.current = Math.atan2(p.x, p.z) // follow the visitor's hand
+    const r3 = p.length()
+    const held = card && performance.now() - cardPoke.at < CARD_HOLD_MS
+    if (dragging.current || held) {
+      azimuth.current = Math.atan2(p.x, p.z) // follow the visitor's hand, and stay put while they look around
+      elevation.current = Math.asin(p.y / r3)
       return
     }
-    const target = reduced ? 0 : SWING * Math.sin(clock.elapsedTime * 0.55)
-    let delta = target - azimuth.current
+    const t = clock.elapsedTime * (card ? 0.5 : 0.55)
+    const targetAz = reduced ? 0 : (card ? CARD_TURN : SWING) * Math.sin(t)
+    let delta = targetAz - azimuth.current
     delta -= Math.round(delta / (Math.PI * 2)) * Math.PI * 2 // the short way round, never the long one
     azimuth.current += delta * 0.05 // ease toward the sway, so letting go never jumps
-    camera.position.x = Math.sin(azimuth.current) * radius
-    camera.position.z = Math.cos(azimuth.current) * radius
+    if (card) {
+      const targetEl = reduced ? CARD_BASE : CARD_BASE + CARD_TIP * Math.cos(t)
+      elevation.current += (targetEl - elevation.current) * 0.05
+      const flat = r3 * Math.cos(elevation.current)
+      camera.position.set(Math.sin(azimuth.current) * flat, r3 * Math.sin(elevation.current), Math.cos(azimuth.current) * flat)
+    } else {
+      const radius = Math.hypot(p.x, p.z)
+      camera.position.x = Math.sin(azimuth.current) * radius
+      camera.position.z = Math.cos(azimuth.current) * radius
+    }
     camera.lookAt(0, 0, 0)
     c.update()
   })
@@ -66,7 +87,10 @@ function Rig({ swing }: { swing: boolean }) {
       minPolarAngle={0.9}
       maxPolarAngle={Math.PI / 1.9}
       onStart={() => (dragging.current = true)}
-      onEnd={() => (dragging.current = false)}
+      onEnd={() => {
+        dragging.current = false
+        cardPoke.at = performance.now()
+      }}
     />
   )
 }
@@ -117,7 +141,7 @@ export default function ProjectsViz() {
       <div aria-hidden className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
         <Canvas dpr={[1, 1.75]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
           {shown && <ProjectObject key={shown.id} shape={shown.shape} play={visible} />}
-          <Rig swing={shown?.shape === 'robot' || shown?.shape === 'card'} />
+          <Rig swing={shown?.shape === 'robot' || shown?.shape === 'card'} card={shown?.shape === 'card'} />
         </Canvas>
       </div>
     </motion.div>
