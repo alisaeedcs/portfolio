@@ -377,7 +377,7 @@ const TH = Math.round(TW / 1.586)
 const TEX = 4 / 3 // the card's textures are drawn at this many pixels per unit, so they stay sharp up close
 
 // How recently the visitor touched the card; the camera rig waits before it sways back to the front.
-export const cardPoke = { at: -1e9, facingBack: false }
+export const cardPoke = { at: -1e9 }
 
 const SEALS = ['share a meal', 'free meal*', '*with a friend', 'jazak allah khair', 'go eat']
 
@@ -420,7 +420,7 @@ function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D)
   const g = c.getContext('2d')!
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 16
+  t.anisotropy = 8
   const redraw = () => {
     g.setTransform(scale, 0, 0, scale, 0, 0)
     g.globalAlpha = 1
@@ -1185,9 +1185,9 @@ export function ProjectLights({ shape }: { shape: Shape | null }) {
   })
   return (
     <>
-      <ambientLight intensity={card ? 0.3 : 1.1} />
-      <directionalLight position={[3, 4, 5]} intensity={card ? 1.6 : 2.4} />
-      <directionalLight position={[-4, 2, -3]} intensity={0.9} color="#ffd9e6" />
+      <ambientLight intensity={shape === 'qr' ? 0 : card ? 0.3 : 1.1} />
+      <directionalLight position={[3, 4, 5]} intensity={shape === 'qr' ? 0 : card ? 1.6 : 2.4} />
+      <directionalLight position={[-4, 2, -3]} intensity={shape === 'qr' ? 0 : 0.9} color="#ffd9e6" />
       <pointLight ref={glow} intensity={0} decay={2} color="#fff3ec" />
     </>
   )

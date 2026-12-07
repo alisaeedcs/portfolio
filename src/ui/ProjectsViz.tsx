@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { OrbitControls } from '@react-three/drei'
+import { OrbitControls, PerformanceMonitor } from '@react-three/drei'
 import { motion } from 'framer-motion'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
@@ -15,8 +15,8 @@ const RADIUS = 2.2 // radius of a sphere around the origin that holds every obje
 const SWING = 0.85 // how far (radians, about 49 degrees) the front-facing robot sways each way
 
 // The card circles in a small loop instead: it turns a little each way and tips up and down as it goes, so its corner
-// traces a squashed circle. A visitor can grab it and spin it round to the back; when they let go it eases back onto
-// its loop, like the robot, except that if they let go with the back showing it waits a moment so they can poke at it.
+// traces a squashed circle. A visitor can grab it and spin it round to the back; when they let go it eases quickly
+// back onto its loop, like the robot.
 const CARD_TURN = 0.8 // about 46 degrees each way
 const CARD_TIP = 0.2 // radians up and down
 const CARD_BASE = 0.2 // resting height of the camera, as an angle above the card
@@ -46,7 +46,7 @@ function Rig({ swing, card }: { swing: boolean; card: boolean }) {
     controls.current?.update()
   }, [camera, size.width, size.height, swing])
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, dt) => {
     const c = controls.current
     if (!swing || !c) return
     const p = camera.position
@@ -54,7 +54,6 @@ function Rig({ swing, card }: { swing: boolean; card: boolean }) {
     const held = card && performance.now() - cardPoke.at < CARD_HOLD_MS
     if (dragging.current || held) {
       azimuth.current = Math.atan2(p.x, p.z) // follow the visitor's hand, and stay put while they look around
-      cardPoke.facingBack = Math.abs(azimuth.current - Math.round(azimuth.current / (Math.PI * 2)) * Math.PI * 2) > Math.PI / 2
       elevation.current = Math.asin(p.y / r3)
       return
     }
@@ -62,10 +61,12 @@ function Rig({ swing, card }: { swing: boolean; card: boolean }) {
     const targetAz = reduced ? 0 : (card ? CARD_TURN : SWING) * Math.sin(t)
     let delta = targetAz - azimuth.current
     delta -= Math.round(delta / (Math.PI * 2)) * Math.PI * 2 // the short way round, never the long one
-    azimuth.current += delta * 0.05 // ease toward the sway, so letting go never jumps
+    // ease toward the sway, so letting go never jumps; worked out from elapsed time, so a slow frame rate can't slow the return
+    const ease = 1 - Math.exp(-(card ? 4.5 : 3.1) * Math.min(dt, 0.1))
+    azimuth.current += delta * ease
     if (card) {
       const targetEl = reduced ? CARD_BASE : CARD_BASE + CARD_TIP * Math.cos(t)
-      elevation.current += (targetEl - elevation.current) * 0.05
+      elevation.current += (targetEl - elevation.current) * ease
       const flat = r3 * Math.cos(elevation.current)
       camera.position.set(Math.sin(azimuth.current) * flat, r3 * Math.sin(elevation.current), Math.cos(azimuth.current) * flat)
     } else {
@@ -91,8 +92,6 @@ function Rig({ swing, card }: { swing: boolean; card: boolean }) {
       onStart={() => (dragging.current = true)}
       onEnd={() => {
         dragging.current = false
-        // let go with the back of the card showing: wait a moment so its hologram can be tapped
-        if (cardPoke.facingBack) cardPoke.at = performance.now()
       }}
     />
   )
@@ -110,6 +109,8 @@ export default function ProjectsViz() {
   // Warm-up: building an object, compiling its materials and creating the WebGL context all take a moment. If that
   // happens at the instant of the first click, the slide and fade stutter. So every project's object is built quietly,
   // one at a time, shortly after the page appears. Clicking one then just reveals it.
+  // how sharp to draw: up to 1.5 pixels per CSS pixel, dropping to 1 if the frame rate falls
+  const [quality, setQuality] = useState(1.5)
   const [warm, setWarm] = useState(0)
   useEffect(() => {
     if (warm >= projects.length) return
@@ -144,7 +145,8 @@ export default function ProjectsViz() {
       className="pointer-events-none absolute bottom-12 left-6 right-6 h-[32vh] lg:bottom-auto lg:left-auto lg:right-10 lg:top-32 lg:h-[min(72vh,40rem)] lg:w-[42vw]"
     >
       <div aria-hidden className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
-        <Canvas dpr={[1, 2]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
+        <Canvas dpr={[1, quality]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
+          <PerformanceMonitor flipflops={2} onDecline={() => setQuality(1)} />
           <ProjectLights shape={shown?.shape ?? null} />
           {projects.map((p, i) =>
             i < warm || p === shown ? <ProjectObject key={p.id} shape={p.shape} play={visible} active={p === shown} /> : null,
