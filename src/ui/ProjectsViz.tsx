@@ -117,7 +117,7 @@ export default function ProjectsViz() {
       <div aria-hidden className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
         <Canvas dpr={[1, 1.75]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
           {shown && <ProjectObject key={shown.id} shape={shown.shape} play={visible} />}
-          <Rig swing={shown?.shape === 'robot'} />
+          <Rig swing={shown?.shape === 'robot' || shown?.shape === 'card'} />
         </Canvas>
       </div>
     </motion.div>

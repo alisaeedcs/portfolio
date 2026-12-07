@@ -7,7 +7,7 @@ import { reduced } from './common'
 
 // Each project is a soft, rounded, glossy object made of simple shapes. (`points` and `pointColor` on a part are
 // leftovers from an earlier point-cloud version and aren't used.)
-type Shape = 'blob' | 'dotbox' | 'window' | 'robot'
+type Shape = 'blob' | 'dotbox' | 'window' | 'robot' | 'card'
 
 interface Part {
   geo: THREE.BufferGeometry
@@ -351,6 +351,263 @@ function buildRobot(): Part[] {
   return parts
 }
 
+// swipes alaikum: a glossy red meal-swipe card. A rounded slab with a printed front (crescent logo, khatam-star pattern,
+// the name, contactless waves), a raised gold chip, and a back with a stripe and a signature panel. To use the real logo
+// instead of the drawn crescent, replace `drawLogo`.
+const CARD_W = 3.4
+const CARD_H = CARD_W / 1.586
+const CARD_R = 0.2
+const CARD_FONT = 'Manrope, system-ui, -apple-system, "Segoe UI", sans-serif'
+
+function roundedRect(w: number, h: number, r: number) {
+  const s = new THREE.Shape()
+  const x = -w / 2
+  const y = -h / 2
+  s.moveTo(x + r, y)
+  s.lineTo(x + w - r, y)
+  s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false)
+  s.lineTo(x + w, y + h - r)
+  s.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2, false)
+  s.lineTo(x + r, y + h)
+  s.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI, false)
+  s.lineTo(x, y + r)
+  s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false)
+  return s
+}
+
+// a flat rounded plate whose UVs span it exactly once, so a canvas texture fits edge to edge
+function plate(w: number, h: number, r: number, z: number, flip = false) {
+  const g = new THREE.ShapeGeometry(roundedRect(w, h, r), 32)
+  const pos = g.attributes.position
+  const uv = new Float32Array(pos.count * 2)
+  for (let i = 0; i < pos.count; i++) {
+    uv[i * 2] = (pos.getX(i) + w / 2) / w
+    uv[i * 2 + 1] = (pos.getY(i) + h / 2) / h
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+  if (flip) g.rotateY(Math.PI)
+  g.translate(0, 0, z)
+  return g
+}
+
+// a texture drawn on a canvas; it is drawn once now and again when the web fonts arrive
+function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const g = c.getContext('2d')!
+  draw(g)
+  const t = new THREE.CanvasTexture(c)
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 8
+  void document.fonts?.ready.then(() => {
+    g.clearRect(0, 0, w, h)
+    draw(g)
+    t.needsUpdate = true
+  })
+  return t
+}
+
+// a crescent moon, white with a soft shadow, centred on (cx, cy)
+function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  const m = document.createElement('canvas')
+  m.width = m.height = Math.ceil(r * 3)
+  const c = m.getContext('2d')!
+  const o = m.width / 2
+  c.fillStyle = '#ffffff'
+  c.beginPath()
+  c.arc(o, o, r, 0, Math.PI * 2)
+  c.fill()
+  c.globalCompositeOperation = 'destination-out'
+  c.beginPath()
+  c.arc(o + r * 0.48, o - r * 0.16, r * 0.82, 0, Math.PI * 2)
+  c.fill()
+  g.save()
+  g.shadowColor = 'rgba(80,0,10,0.45)'
+  g.shadowBlur = r * 0.35
+  g.shadowOffsetY = r * 0.1
+  g.drawImage(m, cx - o, cy - o)
+  g.restore()
+}
+
+// a field of eight-pointed stars, the kind found in Islamic geometric tiling
+function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, alpha: number) {
+  const step = 230
+  g.save()
+  g.strokeStyle = `rgba(255,255,255,${alpha})`
+  g.lineWidth = 3.5
+  for (let gy = -1; gy * step < h + step; gy++) {
+    for (let gx = -1; gx * step < w + step; gx++) {
+      const cx = gx * step + (gy % 2 ? step / 2 : 0)
+      const cy = gy * step * 0.5 + step / 2
+      const a = 88
+      g.beginPath()
+      g.rect(cx - a, cy - a, a * 2, a * 2)
+      g.stroke()
+      g.save()
+      g.translate(cx, cy)
+      g.rotate(Math.PI / 4)
+      g.strokeRect(-a, -a, a * 2, a * 2)
+      g.restore()
+      g.beginPath()
+      g.arc(cx, cy, a * 0.5, 0, Math.PI * 2)
+      g.stroke()
+    }
+  }
+  g.restore()
+}
+
+function buildCard(): Part[] {
+  const T = 0.07 // slab thickness
+  const bevel = 0.016
+  const face = T / 2 + bevel + 0.0015
+
+  const slab = new THREE.ExtrudeGeometry(roundedRect(CARD_W, CARD_H, CARD_R), {
+    depth: T,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 5,
+    curveSegments: 32,
+  })
+  slab.translate(0, 0, -T / 2)
+
+  const W = 1700
+  const H = Math.round(W / 1.586)
+
+  const front = canvasTexture(W, H, (g) => {
+    const bg = g.createLinearGradient(0, 0, W, H)
+    bg.addColorStop(0, '#ff5a52')
+    bg.addColorStop(0.5, '#e11d2a')
+    bg.addColorStop(1, '#a50f22')
+    g.fillStyle = bg
+    g.fillRect(0, 0, W, H)
+    drawPattern(g, W, H, 0.11)
+    // light pooling in the top left, corners darkening, and a soft sheen across the card
+    const glow = g.createRadialGradient(W * 0.2, H * 0.12, 0, W * 0.2, H * 0.12, W * 0.75)
+    glow.addColorStop(0, 'rgba(255,200,190,0.35)')
+    glow.addColorStop(1, 'rgba(255,200,190,0)')
+    g.fillStyle = glow
+    g.fillRect(0, 0, W, H)
+    const vig = g.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, W * 0.75)
+    vig.addColorStop(0, 'rgba(60,0,10,0)')
+    vig.addColorStop(1, 'rgba(60,0,10,0.35)')
+    g.fillStyle = vig
+    g.fillRect(0, 0, W, H)
+    const sheen = g.createLinearGradient(W * 0.35, 0, W * 0.65, H)
+    sheen.addColorStop(0.35, 'rgba(255,255,255,0)')
+    sheen.addColorStop(0.5, 'rgba(255,255,255,0.10)')
+    sheen.addColorStop(0.65, 'rgba(255,255,255,0)')
+    g.fillStyle = sheen
+    g.fillRect(0, 0, W, H)
+
+    drawLogo(g, W * 0.115, H * 0.2, H * 0.115)
+
+    // contactless waves
+    g.save()
+    g.strokeStyle = 'rgba(255,255,255,0.9)'
+    g.lineWidth = 11
+    g.lineCap = 'round'
+    for (let i = 1; i <= 4; i++) {
+      g.beginPath()
+      g.arc(W * 0.9 - 40, H * 0.2, 28 * i, -0.62, 0.62)
+      g.stroke()
+    }
+    g.restore()
+
+    g.fillStyle = '#ffffff'
+    g.textBaseline = 'alphabetic'
+    g.font = `700 ${Math.round(H * 0.13)}px ${CARD_FONT}`
+    g.shadowColor = 'rgba(80,0,10,0.35)'
+    g.shadowBlur = 14
+    g.shadowOffsetY = 5
+    g.fillText('swipes alaikum', W * 0.07, H * 0.87)
+    g.shadowColor = 'transparent'
+    g.fillStyle = 'rgba(255,255,255,0.78)'
+    g.font = `500 ${Math.round(H * 0.052)}px ${CARD_FONT}`
+    g.fillText('a meal, shared.', W * 0.072, H * 0.755)
+  })
+
+  const back = canvasTexture(W, H, (g) => {
+    const bg = g.createLinearGradient(0, 0, W, H)
+    bg.addColorStop(0, '#c4162a')
+    bg.addColorStop(1, '#7d0b1a')
+    g.fillStyle = bg
+    g.fillRect(0, 0, W, H)
+    drawPattern(g, W, H, 0.07)
+    g.fillStyle = '#17090c'
+    g.fillRect(0, H * 0.13, W, H * 0.17)
+    g.fillStyle = '#f6f1ea'
+    g.fillRect(W * 0.07, H * 0.47, W * 0.62, H * 0.15)
+    g.fillStyle = 'rgba(0,0,0,0.12)'
+    for (let x = W * 0.07; x < W * 0.69; x += 26) g.fillRect(x, H * 0.47, 10, H * 0.15)
+    g.fillStyle = '#3a2a2a'
+    g.font = `italic 600 ${Math.round(H * 0.085)}px ${CARD_FONT}`
+    g.textBaseline = 'middle'
+    g.fillText('swipesalaikum.com', W * 0.09, H * 0.545)
+    g.fillStyle = 'rgba(255,255,255,0.85)'
+    g.font = `500 ${Math.round(H * 0.045)}px ${CARD_FONT}`
+    g.textBaseline = 'alphabetic'
+    g.fillText('share a swipe. feed a student.', W * 0.07, H * 0.86)
+    drawLogo(g, W * 0.86, H * 0.78, H * 0.085)
+  })
+
+  // the gold chip: a raised plate with etched contacts
+  const chipW = 0.56
+  const chipH = 0.44
+  const chipX = -CARD_W / 2 + 0.3 + chipW / 2
+  const chipY = 0.02
+  const chipTex = canvasTexture(560, 440, (g) => {
+    const gold = g.createLinearGradient(0, 0, 560, 440)
+    gold.addColorStop(0, '#fbe08a')
+    gold.addColorStop(0.45, '#e2b04a')
+    gold.addColorStop(1, '#b8832a')
+    g.fillStyle = gold
+    g.fillRect(0, 0, 560, 440)
+    g.strokeStyle = 'rgba(110,70,10,0.65)'
+    g.lineWidth = 7
+    g.beginPath()
+    g.moveTo(0, 150)
+    g.lineTo(190, 150)
+    g.lineTo(190, 290)
+    g.lineTo(0, 290)
+    g.moveTo(560, 150)
+    g.lineTo(370, 150)
+    g.lineTo(370, 290)
+    g.lineTo(560, 290)
+    g.moveTo(280, 0)
+    g.lineTo(280, 150)
+    g.moveTo(280, 290)
+    g.lineTo(280, 440)
+    g.moveTo(190, 220)
+    g.lineTo(370, 220)
+    g.stroke()
+    g.strokeRect(190, 150, 180, 140)
+  })
+  const chipBase = new RoundedBoxGeometry(chipW, chipH, 0.024, 3, 0.07)
+  chipBase.translate(chipX, chipY, face + 0.008)
+  const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.06, face + 0.0212)
+  chipFace.translate(chipX, chipY, 0)
+
+  const parts: Part[] = [
+    { geo: slab, color: '#b3121f', roughness: 0.3, clearcoat: 1, points: 0 },
+    { geo: plate(CARD_W, CARD_H, CARD_R, face), color: '#ffffff', map: front, roughness: 0.28, clearcoat: 1, points: 0 },
+    { geo: plate(CARD_W, CARD_H, CARD_R, -face, true), color: '#ffffff', map: back, roughness: 0.3, clearcoat: 1, points: 0 },
+    { geo: chipBase, color: '#d9a43c', roughness: 0.3, clearcoat: 0.8, points: 0 },
+    { geo: chipFace, color: '#ffffff', map: chipTex, roughness: 0.25, clearcoat: 1, points: 0 },
+  ]
+
+  // centre and scale to sit inside the viewer, like the other objects
+  let radius = 0
+  for (const p of parts) {
+    const pos = p.geo.attributes.position
+    for (let i = 0; i < pos.count; i++) radius = Math.max(radius, Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i)))
+  }
+  const k = 2.1 / radius
+  for (const p of parts) p.geo.scale(k, k, k)
+  return parts
+}
+
 function build(shape: Shape): Part[] {
   if (shape === 'blob') {
     let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1.2, 6)
@@ -370,6 +627,7 @@ function build(shape: Shape): Part[] {
   }
 
   if (shape === 'robot') return buildRobot()
+  if (shape === 'card') return buildCard()
 
   if (shape === 'dotbox') {
     const body = new RoundedBoxGeometry(2.2, 2.9, 0.5, 6, 0.22)
