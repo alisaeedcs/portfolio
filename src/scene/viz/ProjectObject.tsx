@@ -1174,7 +1174,8 @@ export function ProjectLights({ shape }: { shape: Shape | null }) {
   useFrame(({ clock }) => {
     const l = glow.current
     if (!l) return
-    if (!card || reduced) {
+    if (shape !== 'card' || reduced) {
+      // only the card gets the sweep; the chrome block has the reflections moving over it already
       l.intensity = 0
       return
     }
