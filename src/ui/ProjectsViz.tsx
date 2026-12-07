@@ -149,7 +149,7 @@ export default function ProjectsViz() {
           {projects.map((p, i) =>
             i < warm || p === shown ? <ProjectObject key={p.id} shape={p.shape} play={visible} active={p === shown} /> : null,
           )}
-          <Rig swing={shown?.shape === 'robot' || shown?.shape === 'card'} card={shown?.shape === 'card'} />
+          <Rig swing={shown?.shape === 'robot' || shown?.shape === 'card' || shown?.shape === 'qr'} card={shown?.shape === 'card' || shown?.shape === 'qr'} />
         </Canvas>
       </div>
     </motion.div>

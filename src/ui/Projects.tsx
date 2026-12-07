@@ -67,7 +67,7 @@ export default function Projects() {
                     open ? 'max-h-10 pb-2 opacity-100' : 'pointer-events-none max-h-0 overflow-hidden opacity-0'
                   }`}
                 >
-                  {p.link.replace(/^https?:\/\//, '')} ↗
+                  {p.linkLabel ?? p.link.replace(/^https?:\/\//, '')} ↗
                 </a>
               )}
             </li>

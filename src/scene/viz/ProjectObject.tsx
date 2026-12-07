@@ -5,10 +5,11 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { reduced } from './common'
+import { QR_ROWS } from './qrMatrix'
 
 // Each project is a soft, rounded, glossy object made of simple shapes. (`points` and `pointColor` on a part are
 // leftovers from an earlier point-cloud version and aren't used.)
-type Shape = 'blob' | 'dotbox' | 'window' | 'robot' | 'card'
+type Shape = 'blob' | 'dotbox' | 'window' | 'robot' | 'card' | 'qr'
 
 interface Part {
   geo: THREE.BufferGeometry
@@ -28,6 +29,7 @@ interface Part {
   iridescence?: number
   iridescenceIOR?: number
   iridescenceThicknessRange?: [number, number]
+  vertexColors?: boolean // shade the part using colours stored on its corners
   onClick?: (uv: THREE.Vector2) => void // a tap on this part, with the spot tapped in texture space
   points: number // how many points to scatter over this part's surface
   pointColor?: string // points can differ from the solid, e.g. a dark body with bright points
@@ -828,6 +830,263 @@ function buildCard(): Part[] {
   return parts
 }
 
+// What the chrome reflects. A plain bright room makes chrome look like pale glass, so this is a dark studio with a bright
+// overhead, a few tall strip lights and a warm accent: chrome only looks like chrome with contrast to reflect.
+function chromeEnvironment() {
+  const c = document.createElement('canvas')
+  c.width = 1024
+  c.height = 512
+  const g = c.getContext('2d')!
+  const sky = g.createLinearGradient(0, 0, 0, 512)
+  sky.addColorStop(0, '#e9ecf3')
+  sky.addColorStop(0.3, '#8d93a2')
+  sky.addColorStop(0.5, '#70747f')
+  sky.addColorStop(0.62, '#3d4049')
+  sky.addColorStop(1, '#585b66')
+  g.fillStyle = sky
+  g.fillRect(0, 0, 1024, 512)
+  const box = (u0: number, u1: number, v0: number, v1: number, color: string) => {
+    g.fillStyle = color
+    g.fillRect(u0 * 1024, v0 * 512, (u1 - u0) * 1024, (v1 - v0) * 512)
+  }
+  for (const u of [0.1, 0.25, 0.4, 0.6, 0.75, 0.9]) box(u - 0.012, u + 0.012, 0.18, 0.9, '#ffffff')
+  box(0.17, 0.2, 0.3, 0.8, '#e6e6e6')
+  box(0.67, 0.7, 0.3, 0.8, '#d4d4d4')
+  box(0.05, 0.45, 0.04, 0.12, '#ffffff')
+  box(0.55, 0.95, 0.04, 0.12, '#ffffff')
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  const scene = new THREE.Scene()
+  scene.add(new THREE.Mesh(new THREE.SphereGeometry(20, 48, 24), new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide })))
+  return { scene, dispose: () => tex.dispose() }
+}
+
+// Points around a path, going anticlockwise, without repeating the first at the end.
+function loop(path: THREE.Path, n = 96) {
+  const pts = path.getSpacedPoints(n)
+  pts.pop()
+  if (THREE.ShapeUtils.isClockWise(pts)) pts.reverse()
+  return pts
+}
+
+// A wall standing on a closed outline between two heights, with its flat faces turned toward the outside of the outline
+// (or toward the inside when `inward`).
+function wall(pts: THREE.Vector2[], z0: number, z1: number, inward = false) {
+  const pos: number[] = []
+  const nor: number[] = []
+  const col: number[] = []
+  const sign = inward ? -1 : 1
+  const high = Math.max(z0, z1)
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    const q = pts[(i + 1) % pts.length]
+    const dx = q.x - p.x
+    const dy = q.y - p.y
+    const len = Math.hypot(dx, dy) || 1
+    const nx = (dy / len) * sign
+    const ny = (-dx / len) * sign
+    for (const [x, y, z] of [[p.x, p.y, z0], [q.x, q.y, z0], [q.x, q.y, z1], [p.x, p.y, z0], [q.x, q.y, z1], [p.x, p.y, z1]]) {
+      pos.push(x, y, z)
+      nor.push(nx, ny, 0)
+      const shade = z === high ? 1 : 0.5 // darker toward the bottom of the cut, like light not reaching it
+      col.push(shade, shade, shade)
+    }
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  return g
+}
+
+// The side of the block as one piece: the outline swept through a rounded profile, so the edge curves smoothly from the
+// front face, down the side and round onto the back face with no seams.
+function sideBand(outline: THREE.Vector2[], T: number, b: number, seg = 8) {
+  const prof: { d: number; z: number; nd: number; nz: number }[] = []
+  for (let j = 0; j <= seg; j++) {
+    const th = (j / seg) * (Math.PI / 2)
+    prof.push({ d: -b + b * Math.sin(th), z: T / 2 - b + b * Math.cos(th), nd: Math.sin(th), nz: Math.cos(th) })
+  }
+  for (let j = seg; j >= 0; j--) {
+    const th = (j / seg) * (Math.PI / 2)
+    prof.push({ d: -b + b * Math.sin(th), z: -(T / 2 - b + b * Math.cos(th)), nd: Math.sin(th), nz: -Math.cos(th) })
+  }
+  const N = outline.length
+  const M = prof.length
+  const pos: number[] = []
+  const nor: number[] = []
+  for (let i = 0; i < N; i++) {
+    const a = outline[(i + N - 1) % N]
+    const c = outline[(i + 1) % N]
+    let nx = c.y - a.y
+    let ny = -(c.x - a.x)
+    const len = Math.hypot(nx, ny) || 1
+    nx /= len
+    ny /= len
+    for (const q of prof) {
+      pos.push(outline[i].x + nx * q.d, outline[i].y + ny * q.d, q.z)
+      nor.push(nx * q.nd, ny * q.nd, q.nz)
+    }
+  }
+  const idx: number[] = []
+  for (let i = 0; i < N; i++) {
+    const i2 = (i + 1) % N
+    for (let j = 0; j < M - 1; j++) {
+      const a = i * M + j
+      const b2 = i * M + j + 1
+      const c = i2 * M + j + 1
+      const d = i2 * M + j
+      idx.push(a, b2, c, a, c, d)
+    }
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+  g.setIndex(idx)
+  return g
+}
+
+// instaQR: a solid block of polished chrome with its designs cut into it. One side is the extension's
+// logo, cut a little way into the chrome. The other side has a working QR code to the extension's
+// Chrome Web Store page cut just as slightly into it, its dark squares a slightly darker silver.
+function buildQr(): Part[] {
+  const S = 2.5
+  const R = S * 0.2
+  const T = 0.5 // how thick the block is
+  const b = 0.06 // how rounded its edges are
+  const depth = 0.05 // how deep the engraving goes
+  const top = T / 2
+  const floor = top - depth
+  const flat = (g: THREE.BufferGeometry) => (g.index ? g.toNonIndexed() : g)
+  const merge = (gs: THREE.BufferGeometry[]) => mergeGeometries(gs.map(flat))!
+
+  // a rounded rectangle drawn onto a path, centred on (cx, cy)
+  const rrect = <P extends THREE.Path>(path: P, cx: number, cy: number, w: number, h: number, r: number): P => {
+    const x = cx - w / 2
+    const y = cy - h / 2
+    path.moveTo(x + r, y)
+    path.lineTo(x + w - r, y)
+    path.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false)
+    path.lineTo(x + w, y + h - r)
+    path.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2, false)
+    path.lineTo(x + r, y + h)
+    path.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI, false)
+    path.lineTo(x, y + r)
+    path.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false)
+    return path
+  }
+  // a flat shape lying at height z, with its texture coordinates spread over the whole block face
+  const sheet = (shapes: THREE.Shape | THREE.Shape[], z: number) => {
+    const g = new THREE.ShapeGeometry(shapes, 24)
+    const pos = g.attributes.position
+    const uv = new Float32Array(pos.count * 2)
+    for (let i = 0; i < pos.count; i++) {
+      uv[i * 2] = pos.getX(i) / S + 0.5
+      uv[i * 2 + 1] = pos.getY(i) / S + 0.5
+    }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    g.translate(0, 0, z)
+    return g
+  }
+  const toBack = (g: THREE.BufferGeometry) => g.rotateY(Math.PI)
+
+  // one piece: the sides
+  const side = sideBand(loop(roundedRect(S, S, R), 160), T, b)
+  const faceW = S - 2 * b
+  const faceR = R - b
+
+  // front: the logo's shapes, in the logo's own 1024 x 1024 layout
+  const X = (px: number) => (px / 1024 - 0.5) * S
+  const Y = (py: number) => (0.5 - py / 1024) * S
+  const u = S / 1024
+  const logoRect = <P extends THREE.Path>(path: P, x0: number, y0: number, x1: number, y1: number, r: number): P =>
+    rrect(path, X((x0 + x1) / 2), Y((y0 + y1) / 2), (x1 - x0) * u, (y1 - y0) * u, r * u)
+  const main = roundedRect(faceW, faceW, faceR)
+  const islands: THREE.Shape[] = []
+  const floors: THREE.Shape[] = []
+  const walls: THREE.BufferGeometry[] = []
+  for (const [ox, oy] of [[157, 157], [556, 157], [157, 556]]) {
+    const outer = () => logoRect(new THREE.Path(), ox, oy, ox + 311, oy + 311, 90)
+    const inner = () => logoRect(new THREE.Path(), ox + 71, oy + 71, ox + 240, oy + 240, 30)
+    const centre = () => logoRect(new THREE.Path(), ox + 123, oy + 123, ox + 187, oy + 187, 16)
+    main.holes.push(outer())
+    const island = logoRect(new THREE.Shape(), ox + 71, oy + 71, ox + 240, oy + 240, 30)
+    island.holes.push(centre())
+    islands.push(island)
+    const ringFloor = logoRect(new THREE.Shape(), ox, oy, ox + 311, oy + 311, 90)
+    ringFloor.holes.push(inner())
+    floors.push(ringFloor, logoRect(new THREE.Shape(), ox + 123, oy + 123, ox + 187, oy + 187, 16))
+    walls.push(wall(loop(outer()), floor, top, true), wall(loop(inner()), floor, top), wall(loop(centre()), floor, top, true))
+  }
+  for (const [ox, oy] of [[608, 608], [736, 736]]) {
+    main.holes.push(logoRect(new THREE.Path(), ox, oy, ox + 96, oy + 96, 22))
+    floors.push(logoRect(new THREE.Shape(), ox, oy, ox + 96, oy + 96, 22))
+    walls.push(wall(loop(logoRect(new THREE.Path(), ox, oy, ox + 96, oy + 96, 22)), floor, top, true))
+  }
+  const frontFace = sheet([main, ...islands], top)
+  const frontFloor = sheet(floors, floor)
+  const frontWalls = merge(walls)
+
+  // back: a flat chrome face with the QR code's square cut very slightly into it. The code's light squares stand up to the
+  // face again; the dark squares are the cut-away floor. The cut-away squares are a slightly darker silver of the same chrome.
+  const rows = QR_ROWS
+  const n = rows.length
+  const m = (S * 0.66) / n
+  const Q = m * n
+  const pocket = () => rrect(new THREE.Path(), 0, 0, Q, Q, 0.001)
+  const backShape = roundedRect(faceW, faceW, faceR)
+  backShape.holes.push(pocket())
+  const backFace = toBack(sheet(backShape, top))
+  const backFloor = toBack(sheet(rrect(new THREE.Shape(), 0, 0, Q, Q, 0.001), floor))
+  const backWalls = toBack(wall(loop(pocket(), 4), floor, top, true))
+  const taken = rows.map((r) => Array.from(r, () => false))
+  const light = (r: number, c: number) => r >= 0 && r < n && c >= 0 && c < n && rows[r][c] === '0' && !taken[r][c]
+  const modules: THREE.BufferGeometry[] = []
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (!light(r, c)) continue
+      let w = 1
+      while (light(r, c + w)) w++
+      let h = 1
+      outer: while (true) {
+        for (let k = 0; k < w; k++) if (!light(r + h, c + k)) break outer
+        h++
+      }
+      for (let i = 0; i < h; i++) for (let k = 0; k < w; k++) taken[r + i][c + k] = true
+      const g = new THREE.BoxGeometry(w * m, h * m, depth)
+      g.translate(-Q / 2 + (c + w / 2) * m, Q / 2 - (r + h / 2) * m, floor + depth / 2)
+      // the sides shade darker toward the bottom, the same as the other cut walls
+      const shades = Array.from({ length: g.attributes.position.count * 3 }, (_, i) => (g.attributes.position.getZ(Math.floor(i / 3)) > top - 0.001 ? 1 : 0.5))
+      g.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3))
+      modules.push(g)
+    }
+  }
+  const backModules = toBack(merge(modules))
+
+  // (all the same polished chrome with no colour; the cuts are just a slightly darker silver of it, lit exactly alike)
+  const chrome = { color: '#f4f6fb', metalness: 1, roughness: 0.05, envMapIntensity: 1.3, doubleSide: true, points: 0 }
+  // the same chrome in every way except a slightly darker silver tint, for the bottom of the cuts, so they read clearly
+  const shade = { ...chrome, color: '#c9ccd2' }
+  const parts: Part[] = [
+    { geo: side, ...chrome },
+    { geo: frontFace, ...chrome },
+    { geo: frontWalls, ...chrome, vertexColors: true },
+    { geo: frontFloor, ...shade },
+    { geo: backFace, ...chrome },
+    { geo: backWalls, ...chrome, vertexColors: true },
+    { geo: backFloor, ...shade },
+    { geo: backModules, ...chrome, vertexColors: true },
+  ]
+  let radius = 0
+  for (const p of parts) {
+    const pos = p.geo.attributes.position
+    for (let i = 0; i < pos.count; i++) radius = Math.max(radius, Math.hypot(pos.getX(i), pos.getY(i), pos.getZ(i)))
+  }
+  const k = 2.1 / radius
+  for (const p of parts) p.geo.scale(k, k, k)
+  return parts
+}
+
 function build(shape: Shape): Part[] {
   if (shape === 'blob') {
     let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1.2, 6)
@@ -848,6 +1107,7 @@ function build(shape: Shape): Part[] {
 
   if (shape === 'robot') return buildRobot()
   if (shape === 'card') return buildCard()
+  if (shape === 'qr') return buildQr()
 
   if (shape === 'dotbox') {
     const body = new RoundedBoxGeometry(2.2, 2.9, 0.5, 6, 0.22)
@@ -907,7 +1167,7 @@ const easeInOut = (t: number) => t * t * (3 - 2 * t)
 // The lights for whichever object is showing. They live apart from the objects so the scene always has the same lights,
 // which keeps every object's shaders compiled ahead of time and ready for when it's shown.
 export function ProjectLights({ shape }: { shape: Shape | null }) {
-  const card = shape === 'card'
+  const card = shape === 'card' || shape === 'qr'
   const glow = useRef<THREE.PointLight>(null)
   // For the card, a light drifts diagonally across its face every few seconds, so the shine travels over the whole card
   // instead of only catching one edge. It's always in the scene (switched off for the others) so the lights never change.
@@ -955,6 +1215,7 @@ export default function ProjectObject({ shape, play = true, active = true }: { s
             depthWrite: (part.opacity ?? 1) >= 1,
             side: part.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
             map: part.map ?? null,
+            vertexColors: part.vertexColors ?? false,
             metalness: part.metalness ?? 0,
             envMapIntensity: part.envMapIntensity ?? 1,
             bumpMap: part.bumpMap ?? null,
@@ -970,15 +1231,17 @@ export default function ProjectObject({ shape, play = true, active = true }: { s
   // the card is shiny metal and glass-like gloss, which needs something to reflect; the others are lit by plain lights
   const gl = useThree((s) => s.gl)
   useEffect(() => {
-    if (shape !== 'card') return
+    if (shape !== 'card' && shape !== 'qr') return
     const pmrem = new THREE.PMREMGenerator(gl)
-    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    const chrome = shape === 'qr' ? chromeEnvironment() : null
+    const env = pmrem.fromScene(chrome ? chrome.scene : new RoomEnvironment(), chrome ? 0.02 : 0.04).texture
     mats.forEach((m) => {
       m.envMap = env
       m.needsUpdate = true
     })
     return () => {
       env.dispose()
+      chrome?.dispose()
       pmrem.dispose()
     }
   }, [shape, gl, mats])
