@@ -63,7 +63,7 @@ export default function Projects() {
                   target="_blank"
                   rel="noreferrer"
                   tabIndex={open ? 0 : -1}
-                  className={`block w-fit text-sm text-[var(--link)] transition-[opacity,max-height,color] duration-500 hover:text-[var(--ink)] md:text-base ${
+                  className={`block w-fit text-sm text-[var(--link)] transition-[opacity,max-height,color] duration-300 hover:text-[#161512] hover:underline hover:decoration-1 hover:underline-offset-4 md:text-base ${
                     open ? 'max-h-10 pb-2 opacity-100' : 'pointer-events-none max-h-0 overflow-hidden opacity-0'
                   }`}
                 >
