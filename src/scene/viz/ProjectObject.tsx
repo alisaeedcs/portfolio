@@ -374,7 +374,7 @@ const CARD_FONT = 'Manrope, system-ui, -apple-system, "Segoe UI", sans-serif'
 const SCRIPT_FONT = '"Segoe Script", "Snell Roundhand", "Brush Script MT", "Apple Chancery", cursive'
 const TW = 2400
 const TH = Math.round(TW / 1.586)
-const TEX = 4 / 3 // the card's textures are drawn at this many pixels per unit, so they stay sharp up close
+const TEX = 1 // the card's textures are drawn at this many pixels per unit (2400 across), plenty at the size it's shown
 
 // How recently the visitor touched the card; the camera rig waits before it sways back to the front.
 export const cardPoke = { at: -1e9 }
@@ -430,7 +430,8 @@ function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D)
     t.needsUpdate = true
   }
   redraw()
-  void document.fonts?.ready.then(redraw)
+  // only draw a second time if the fonts weren't loaded yet and the first draw used a fallback
+  if (document.fonts && document.fonts.status !== 'loaded') void document.fonts.ready.then(redraw)
   return { t, redraw }
 }
 
@@ -486,39 +487,37 @@ function drawLogo(g: CanvasRenderingContext2D, cx: number, cy: number, r: number
   g.restore()
 }
 
-// eight-pointed stars, the kind found in Islamic geometric tiling, fading in from one corner
-function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, color: string, from: [number, number], to: [number, number], step = 300) {
-  const k = g.getTransform().a
-  const m = document.createElement('canvas')
-  m.width = Math.ceil(w * k)
-  m.height = Math.ceil(h * k)
-  const c = m.getContext('2d')!
-  c.scale(k, k)
-  c.strokeStyle = color
-  c.lineWidth = Math.max(2, (4 * step) / 300)
-  for (let gy = -1; gy * step * 0.5 < h + step; gy++) {
+// eight-pointed stars, the kind found in Islamic geometric tiling, fading in from one corner. Drawn straight onto the
+// canvas with a fading stroke, within `rows` (a range of y) when given, so a big canvas isn't copied or filled for nothing.
+function drawPattern(g: CanvasRenderingContext2D, w: number, h: number, rgb: string, alpha: number, from: [number, number], to: [number, number], step = 300, rows?: [number, number]) {
+  const fade = g.createLinearGradient(from[0] * w, from[1] * h, to[0] * w, to[1] * h)
+  fade.addColorStop(0, `rgba(${rgb},0)`)
+  fade.addColorStop(1, `rgba(${rgb},${alpha})`)
+  g.save()
+  g.strokeStyle = fade
+  g.lineWidth = Math.max(2, (4 * step) / 300)
+  const a = step * 0.373
+  const y0 = rows ? rows[0] - step : -step
+  const y1 = rows ? rows[1] + step : h + step
+  for (let gy = Math.floor(y0 / (step * 0.5)); gy * step * 0.5 < y1; gy++) {
     for (let gx = -1; gx * step < w + step; gx++) {
       const cx = gx * step + (gy % 2 ? step / 2 : 0)
       const cy = gy * step * 0.5 + step / 2
-      const a = step * 0.373
-      c.strokeRect(cx - a, cy - a, a * 2, a * 2)
-      c.save()
-      c.translate(cx, cy)
-      c.rotate(Math.PI / 4)
-      c.strokeRect(-a, -a, a * 2, a * 2)
-      c.restore()
-      c.beginPath()
-      c.arc(cx, cy, a * 0.52, 0, Math.PI * 2)
-      c.stroke()
+      g.beginPath()
+      g.rect(cx - a, cy - a, a * 2, a * 2)
+      // the same square turned a quarter-eighth round, drawn as a path so nothing needs saving and restoring
+      const d = a * Math.SQRT2
+      g.moveTo(cx, cy - d)
+      g.lineTo(cx + d, cy)
+      g.lineTo(cx, cy + d)
+      g.lineTo(cx - d, cy)
+      g.closePath()
+      g.moveTo(cx + a * 0.52, cy)
+      g.arc(cx, cy, a * 0.52, 0, Math.PI * 2)
+      g.stroke()
     }
   }
-  c.globalCompositeOperation = 'destination-in'
-  const fade = c.createLinearGradient(from[0] * w, from[1] * h, to[0] * w, to[1] * h)
-  fade.addColorStop(0, 'rgba(0,0,0,0)')
-  fade.addColorStop(1, 'rgba(0,0,0,1)')
-  c.fillStyle = fade
-  c.fillRect(0, 0, w, h)
-  g.drawImage(m, 0, 0, w, h)
+  g.restore()
 }
 
 function drawWaves(g: CanvasRenderingContext2D, x: number, y: number, style: string | CanvasGradient) {
@@ -541,7 +540,7 @@ function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
   if (bump) {
     g.fillStyle = '#707070'
     g.fillRect(0, 0, W, H)
-    drawPattern(g, W, H, 'rgba(255,255,255,0.45)', [0.1, 0.9], [0.9, 0.1])
+    drawPattern(g, W, H, '255,255,255', 0.45, [0.1, 0.9], [0.9, 0.1])
   } else {
     const bg = g.createLinearGradient(0, 0, W, H)
     bg.addColorStop(0, '#d8222f')
@@ -549,7 +548,7 @@ function drawFront(g: CanvasRenderingContext2D, bump: boolean) {
     bg.addColorStop(1, '#5a0214')
     g.fillStyle = bg
     g.fillRect(0, 0, W, H)
-    drawPattern(g, W, H, 'rgba(255,214,190,0.15)', [0.05, 0.95], [0.95, 0.05])
+    drawPattern(g, W, H, '255,214,190', 0.15, [0.05, 0.95], [0.95, 0.05])
     const glow = g.createRadialGradient(W * 0.18, H * 0.1, 0, W * 0.18, H * 0.1, W * 0.8)
     glow.addColorStop(0, 'rgba(255,170,150,0.3)')
     glow.addColorStop(1, 'rgba(255,205,190,0)')
@@ -610,7 +609,7 @@ function drawBack(g: CanvasRenderingContext2D) {
   bg.addColorStop(1, '#5a0214')
   g.fillStyle = bg
   g.fillRect(0, 0, W, H)
-  drawPattern(g, W, H, 'rgba(255,214,190,0.15)', [0.05, 0.95], [0.95, 0.05])
+  drawPattern(g, W, H, '255,214,190', 0.15, [0.05, 0.95], [0.95, 0.05])
   const glow = g.createRadialGradient(W * 0.18, H * 0.1, 0, W * 0.18, H * 0.1, W * 0.8)
   glow.addColorStop(0, 'rgba(255,170,150,0.3)')
   glow.addColorStop(1, 'rgba(255,170,150,0)')
@@ -660,7 +659,7 @@ function drawBack(g: CanvasRenderingContext2D) {
   g.fillStyle = 'rgba(255,255,255,0.035)'
   for (let y = sy + 8; y < sy + sh; y += 7) g.fillRect(0, y, W, 1.5)
   // the card's own star lattice again, finer and lighter, across the stripe
-  drawPattern(g, W, H, 'rgba(255,225,190,0.08)', [0, -1], [0, -0.9], 120)
+  drawPattern(g, W, H, '255,225,190', 0.08, [0, -1], [0, -0.9], 120, [H * 0.13, H * 0.3])
   g.restore()
   g.fillStyle = gold(g, 0, 0, W, 0)
   g.globalAlpha = 0.7
@@ -733,11 +732,11 @@ function buildCard(): Part[] {
   slab.translate(0, 0, -T / 2)
 
   const front = canvasTexture(TW, TH, (g) => drawFront(g, false), TEX)
-  const bump = canvasTexture(TW, TH, (g) => drawFront(g, true))
+  const bump = canvasTexture(TW, TH, (g) => drawFront(g, true), 0.5) // a height map doesn't need the detail
   bump.t.colorSpace = THREE.NoColorSpace
   const back = canvasTexture(TW, TH, (g) => drawBack(g), TEX)
   const sealState = { seal: 0 }
-  const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState), 2.5)
+  const seal = canvasTexture(700, 500, (g) => drawSeal(g, sealState), 1.5)
 
   // the gold chip: a raised plate with etched contacts
   const chipW = 0.56
@@ -775,7 +774,7 @@ function buildCard(): Part[] {
     g.lineWidth = 3
     rr(g, 10, 10, 540, 420, 110)
     g.stroke()
-  }, 2)
+  }, 1.5)
   const chipBase = new THREE.ExtrudeGeometry(roundedRect(chipW, chipH, 0.11), { depth: 0.005, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 3, curveSegments: 24 })
   chipBase.translate(chipX, chipY, face)
   const chipFace = plate(chipW - 0.02, chipH - 0.02, 0.1, face + 0.0115)

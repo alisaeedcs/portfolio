@@ -114,8 +114,16 @@ export default function ProjectsViz() {
   const [warm, setWarm] = useState(0)
   useEffect(() => {
     if (warm >= projects.length) return
-    const t = window.setTimeout(() => setWarm((n) => n + 1), warm === 0 ? 300 : 900)
-    return () => window.clearTimeout(t)
+    // each one starts only when the browser has a free moment, so it never lands on top of a click or an animation
+    let idle = 0
+    const t = window.setTimeout(() => {
+      const go = () => setWarm((n) => n + 1)
+      idle = window.requestIdleCallback ? window.requestIdleCallback(go, { timeout: 2500 }) : window.setTimeout(go, 0)
+    }, warm === 0 ? 300 : 900)
+    return () => {
+      window.clearTimeout(t)
+      if (idle && window.cancelIdleCallback) window.cancelIdleCallback(idle)
+    }
   }, [warm])
 
   useEffect(() => {
