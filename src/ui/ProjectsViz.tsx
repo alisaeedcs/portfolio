@@ -99,7 +99,9 @@ function Rig({ swing, card }: { swing: boolean; card: boolean }) {
 
 // The object beside the project list. Closing a row fades it out; switching rows fades the old one out, swaps it
 // while it's invisible, then fades the new one in, same as the experience scenes.
-export default function ProjectsViz() {
+// `active` is whether the Projects page is on screen. The viewer is mounted before then (see App) so its objects are
+// built and compiled while the visitor is still on the home page, and it just fades in when they arrive.
+export default function ProjectsViz({ active = true }: { active?: boolean }) {
   const open = useStore((s) => s.projectOpen)
   const project = open === null ? null : projects[open]
 
@@ -113,17 +115,11 @@ export default function ProjectsViz() {
   const [quality, setQuality] = useState(1.5)
   const [warm, setWarm] = useState(0)
   useEffect(() => {
-    if (warm >= projects.length) return
-    // each one starts only when the browser has a free moment, so it never lands on top of a click or an animation
-    let idle = 0
-    const t = window.setTimeout(() => {
-      const go = () => setWarm((n) => n + 1)
-      idle = window.requestIdleCallback ? window.requestIdleCallback(go, { timeout: 2500 }) : window.setTimeout(go, 0)
-    }, warm === 0 ? 300 : 900)
-    return () => {
-      window.clearTimeout(t)
-      if (idle && window.cancelIdleCallback) window.cancelIdleCallback(idle)
-    }
+    if (warm >= projects.length + 1) return
+    // one after another, straight away: the page is still arriving, so any hitch lands before anyone is looking at an
+    // object. Waiting for quiet moments just pushed it to when a visitor was already watching one.
+    const t = window.setTimeout(() => setWarm((n) => n + 1), warm === 0 ? 150 : warm > projects.length - 1 ? 600 : 250)
+    return () => window.clearTimeout(t)
   }, [warm])
 
   useEffect(() => {
@@ -147,13 +143,12 @@ export default function ProjectsViz() {
   return (
     <motion.div
       initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
+      animate={{ opacity: active ? 1 : 0 }}
       transition={{ duration: 0.4 }}
       className="pointer-events-none absolute bottom-12 left-6 right-6 h-[32vh] lg:bottom-auto lg:left-auto lg:right-10 lg:top-32 lg:h-[min(72vh,40rem)] lg:w-[42vw]"
     >
       <div aria-hidden className={`h-full w-full transition-opacity duration-500 ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
-        <Canvas dpr={[1, quality]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
+        <Canvas frameloop={active || warm <= projects.length ? 'always' : 'never'} dpr={[1, quality]} gl={{ alpha: true, antialias: true }} camera={{ fov: 40, near: 0.1, far: 60, position: [3, 2, 6] }}>
           <PerformanceMonitor flipflops={2} onDecline={() => setQuality(1)} />
           <ProjectLights shape={shown?.shape ?? null} />
           {projects.map((p, i) =>

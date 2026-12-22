@@ -31,6 +31,16 @@ export default function App() {
 
   // The first time the menu opens, fetch the 3D viewers in the background so they are ready by the time someone picks a page.
   const menuOpen = useStore((s) => s.menuOpen)
+  // Start getting the projects viewer ready once the home page has settled (or as soon as the menu opens), so the work of
+  // building it happens while a visitor is reading, not when they click.
+  const [early, setEarly] = useState(false)
+  useEffect(() => {
+    const t = window.setTimeout(() => setEarly(true), 2500)
+    return () => window.clearTimeout(t)
+  }, [])
+  useEffect(() => {
+    if (menuOpen) setEarly(true)
+  }, [menuOpen])
   useEffect(() => {
     if (!menuOpen) return
     void import('./ui/ProjectsViz')
@@ -48,13 +58,6 @@ export default function App() {
         {section === 'experience' && <Experience key="experience" />}
         {section === 'contact' && <Contact key="contact" />}
         {section === 'projects' && <Projects key="projects" />}
-        {section === 'projects' && gl && (
-          <SceneBoundary key="projects-viz">
-            <Suspense fallback={null}>
-              <ProjectsViz />
-            </Suspense>
-          </SceneBoundary>
-        )}
         {section === 'experience' && gl && (
           <SceneBoundary key="viz">
             <Suspense fallback={null}>
@@ -63,6 +66,14 @@ export default function App() {
           </SceneBoundary>
         )}
       </AnimatePresence>
+      {/* The projects viewer is mounted early and kept, so its objects are ready before anyone opens Projects. */}
+      {gl && (early || section === 'projects') && (
+        <SceneBoundary>
+          <Suspense fallback={null}>
+            <ProjectsViz active={section === 'projects'} />
+          </Suspense>
+        </SceneBoundary>
+      )}
     </main>
   )
 }
